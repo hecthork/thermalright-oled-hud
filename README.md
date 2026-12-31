@@ -1,313 +1,321 @@
-# Thermalright OLED Telemetry & RTSP/P2P Camera HUD (`87AD:70DB`)
+<div align="center">
+
+# Thermalright OLED Telemetry, Loop Video & RTSP Camera HUD
+
+**Ultra-lightweight, 100% native Rust engine for Thermalright `87AD:70DB` USB AMOLED / LCD displays on Windows 10 & 11**
+
+[![Latest Release](https://img.shields.io/github/v/release/hecthork/thermalright-oled-hud?style=for-the-badge&logo=github&color=00e8ff)](https://github.com/hecthork/thermalright-oled-hud/releases/latest)
+[![Platform](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011%20x64-0078D4?style=for-the-badge&logo=windows)](https://github.com/hecthork/thermalright-oled-hud/releases/latest)
+[![Language](https://img.shields.io/badge/Built%20With-100%25%20Native%20Rust-F74C00?style=for-the-badge&logo=rust)](Cargo.toml)
+[![SSD Wear](https://img.shields.io/badge/Disk%20Writes-0%20Bytes%2Fsec-00ffa8?style=for-the-badge)](#2-key-benefits--comparison-vs-official-trcc--alternatives)
+[![License](https://img.shields.io/badge/License-MIT-ffd434?style=for-the-badge)](LICENSE)
+
+[**⬇ Download Windows Installer (`.exe`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.0.0.exe) · [**📦 Download Portable (`.zip`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.0.0.zip) · [**📖 Screen Anatomy Guide (`①`–`⑫`)**](#4-complete-screen-anatomy--hardware-sensors-used--to-)
+
+![Animated Live Demo: Loop Videos, 3D Gaming FPS + 1% Low, RTSP Streams & 5 Interchangeable HUDs](assets/thermalright_oled_demo.gif)
+
+*Live capture rendered directly by the engine: seamless 60fps loop video wallpaper, automatic Desktop `240 Hz` → Gold `3D Game FPS + Frametime + 10s 1% Low` switching, `20:9` full-bleed widescreen dock, and instant switching across all 5 HUD layouts.*
+
+</div>
 
 > **Disclaimer:** Independent open-source community project (**MIT License**). Not affiliated with, sponsored by, or endorsed by Thermalright, NVIDIA, Intel, or Dahua.
-
-An ultra-lightweight, 100% native **Rust** engine for driving **Thermalright AMOLED / LCD USB displays (`USB\VID_87AD&PID_70DB`)** on Windows 10/11 — purpose-built for the curved **Thermalright Wonder Vision 6.67" AMOLED (`2400×1080` @ 60 Hz, USB 2.0 `SSCRM-V3` wire protocol at `1600×720`)** — replacing the official *TRCC* software with **24/7 direct silicon & kernel telemetry**, **5 interchangeable HUD designs**, **GPU-accelerated live IP camera (`RTSP` / `Dahua P2P`) and local video streaming**, and **zero continuous disk writes (`0 bytes` SSD wear)**.
-
-![HUD 4 Live Showcase with Video Stream Background](assets/hud4_live_showcase.png)
 
 ---
 
 ## Table of Contents
 
-1. [Why This Project Exists (Engineering Around the `87AD:70DB` USB 2.0 Protocol)](#1-why-this-project-exists-engineering-around-the-87ad70db-usb-20-protocol)
-2. [Complete Screen Anatomy & Hardware Sensors Used (`①` to `⑫`)](#2-complete-screen-anatomy--hardware-sensors-used--to-)
-3. [Intelligent Hardware Diagnostics & Alert System (`STATES`)](#3-intelligent-hardware-diagnostics--alert-system-states)
-4. [The 5 Interchangeable HUD Designs](#4-the-5-interchangeable-hud-designs)
-5. [The 7 Display Modes & Camera / Video Sources](#5-the-7-display-modes--camera--video-sources)
-6. [Advanced Features, OLED Protection & Extra Controls](#6-advanced-features-oled-protection--extra-controls)
-7. [System Tray Interactive Context Menu](#7-system-tray-interactive-context-menu)
-8. [Quick Installation & System Requirements](#8-quick-installation--system-requirements)
-9. [Full `config.toml` Reference & CLI Flags](#9-full-configtoml-reference--cli-flags)
-10. [Building from Source](#10-building-from-source)
+1. [Overview & Engineering Around the `87AD:70DB` USB 2.0 Protocol](#1-overview--engineering-around-the-87ad70db-usb-20-protocol)
+2. [Key Benefits & Comparison vs. Official TRCC / Alternatives](#2-key-benefits--comparison-vs-official-trcc--alternatives)
+3. [Infinite-Loop Videos, Animated Wallpapers & GIFs (`video_hud` & `video`)](#3-infinite-loop-videos-animated-wallpapers--gifs-video_hud--video)
+4. [Complete Screen Anatomy & Hardware Sensors Used (`①` to `⑫`)](#4-complete-screen-anatomy--hardware-sensors-used--to-)
+5. [Intelligent Hardware Diagnostics & Alert System (`STATES`)](#5-intelligent-hardware-diagnostics--alert-system-states)
+6. [The 5 Interchangeable HUD Designs](#6-the-5-interchangeable-hud-designs)
+7. [Live IP Security Cameras (`RTSP`) & Remote `Dahua P2P` NVRs](#7-live-ip-security-cameras-rtsp--remote-dahua-p2p-nvrs)
+8. [OLED Lifespan Protection, Global Hotkeys & Extra Controls](#8-oled-lifespan-protection-global-hotkeys--extra-controls)
+9. [System Tray Interactive Context Menu](#9-system-tray-interactive-context-menu)
+10. [Quick Installation & System Requirements](#10-quick-installation--system-requirements)
+11. [Full `config.toml` Reference, CLI Flags & Building from Source](#11-full-configtoml-reference-cli-flags--building-from-source)
 
 ---
 
-## 1. Why This Project Exists (Engineering Around the `87AD:70DB` USB 2.0 Protocol)
+## 1. Overview & Engineering Around the `87AD:70DB` USB 2.0 Protocol
 
-While the **Thermalright Wonder Vision** features a sharp **2K AMOLED panel (`2400×1080`, 60 Hz)**, its internal USB controller (`SSCRM-V3`, `PM=64 / SUB=32`) communicates over **USB 2.0 High-Speed** by receiving a `64-byte` command header followed by a JPEG payload at **`1600×720`** wire resolution:
+Purpose-built for **Thermalright `USB\VID_87AD&PID_70DB` displays** — specifically tuned for the curved **Thermalright Wonder Vision 6.67" 2K AMOLED (`2400×1080` @ 60 Hz, USB 2.0 `SSCRM-V3` wire protocol at `1600×720`)** as well as compatible *ChiZhu Tech* (`PM / SUB` auto-detected) panels — this engine replaces Thermalright's heavy official *TRCC* utility with a tiny, rock-solid native Rust daemon.
 
-- **Eliminating MCU SRAM Watchdog Reboots:** Pushing high-rate video frames with JPEG payloads exceeding `~93 KB` overflows the display controller's internal SRAM buffer and triggers a 2-second hardware watchdog reboot. This engine dynamically regulates SIMD `4:2:0` JPEG quantization frame-by-frame to keep video/camera packets strictly within a safe **`50–68 KB`** window while enforcing the minimum `16 ms` WinUSB transfer cycle for rock-solid **24/7 uptime**.
-- **`2 Hz` Premultiplied RGBA Vector HUD Cache:** Instead of re-rasterizing vector panels and glyphs 15–30 times per second on top of live video, the HUD overlay is rendered into a cached transparent `RGBA` layer only when telemetry updates (`2 Hz`) and alpha-composited onto GPU-decoded video frames in `< 0.4 ms`.
-- **Zero SSD / NVMe Wear (`0 bytes` continuous disk I/O):** All diagnostic ring buffers (`RAM_LOG`), kernel FPS traces (`EVENT_TRACE_REAL_TIME_MODE`), disk performance counters, and decoded video pipes run **100% in RAM**.
-- **No Paid Licenses or 12-Hour Limits:** Requires neither *AIDA64* nor *HWiNFO64 Pro* (whose free shared memory expires every 12 hours). Telemetry is queried directly from official GPU drivers, CPU MSRs, Super I/O registers, and native Windows kernel APIs.
+### Solving the USB 2.0 `SSCRM-V3` Hardware Bottleneck
+Although the Wonder Vision panel uses a high-grade `2400×1080` 60 Hz AMOLED screen, its onboard USB 2.0 microcontroller receives `64-byte` command headers followed by JPEG frames at `1600×720` and has a strict internal SRAM buffer ceiling:
+- **Zero 2-Second Watchdog Reboots / USB Disconnects:** Sending detailed video frames whose compressed JPEG size exceeds `~93 KB` overflows the display MCU's internal SRAM and forces a 2-second hardware reset. Our USB writer dynamically regulates SIMD `4:2:0` JPEG quantization frame-by-frame to keep every video/camera payload inside a safe **`50–68 KB`** window while respecting the `16 ms` WinUSB bulk cycle — achieving **uninterrupted 24/7 streaming**.
+- **`2 Hz` Cached Premultiplied RGBA HUD Compositor:** Vector HUD panels and typography are rasterized only when sensor values change (`2 Hz`) and alpha-blended over GPU-decoded video frames in `< 0.4 ms` (`~6–8×` lower CPU usage while gaming).
+- **100% In-RAM Operation (`0 Bytes/sec` SSD Wear):** Unlike tools that dump temporary JPEGs, frame caches, or logs to your SSD every frame, every buffer (`RAM_LOG`, real-time ETW traces, decoded RGBA pipes, and JPEG scratch buffers) lives exclusively in RAM.
 
 ---
 
-## 2. Complete Screen Anatomy & Hardware Sensors Used (`①` to `⑫`)
+## 2. Key Benefits & Comparison vs. Official TRCC / Alternatives
 
-The annotated diagram below details all **12 functional zones** of **`HUD 4` (Tactical Open-Center Cockpit)**, what each module displays, and the exact hardware register, driver DLL, or kernel API powering it:
+| Feature / Capability | **Thermalright OLED HUD (Rust)** | Official Thermalright **TRCC** | **AIDA64 / HWiNFO64** Panels |
+| :--- | :--- | :--- | :--- |
+| **Runtime & Resource Footprint** | **Native Rust (`~1.8 MB` `.exe`, `< 1%` CPU)** | Heavy `.NET / WPF` background bloat | Requires extra background suites |
+| **24/7 Telemetry Without Paid Licenses** | **Yes — 100% Free & Never Expires** | Basic / inaccurate sensors | HWiNFO64 free Shared Memory expires every **12h**; AIDA64 is paid |
+| **Continuous SSD / NVMe Disk Writes** | **`0 Bytes/sec` (100% in RAM)** | Writes temp files / logs to disk | Varies by plugin / logging |
+| **100% Active Panel Coverage (`1600×720`)** | **Yes — Full edge-to-edge + discreet sculpted `#000000` punch-hole cove** | Crops resolution to hide left punch-hole, wasting screen area | Manual positioning required |
+| **Anti-Cheat-Safe Live 3D `FPS` + `1% Low (10s)` + `Frametime`** | **Yes — Direct Windows Kernel ETW (`DXGI / D3D9`) + Desktop `DWM`** | Not supported / unreliable | Requires RTSS DLL hooks into games |
+| **Multi-Diode NVIDIA GPU Temperatures** | **Side-by-side `CORE` + `VRAM GDDR` + `HOTSPOT` (`nvml` + `nvapi`)** | Single GPU temp only | Requires external sensor software |
+| **Direct Motherboard Voltages & CPU Watts** | **Direct `PawnIO` (`NCT6798D` ATX/CMOS rails + Intel RAPL `MSR`)** | Partial / missing rails | Requires HWiNFO64 Pro / AIDA64 |
+| **Infinite-Loop Videos & Animated GIFs** | **GPU-decoded (`CUDA NVDEC` / `D3D11VA`) + adaptive SRAM guard (no disconnects)** | Prone to USB disconnects on high-res 60fps videos | Limited / high CPU load |
+| **Live IP Cameras (`RTSP` & `Dahua P2P`)** | **Built-in (`Ctrl+Alt+Arrow` switching, 1-click clipboard add, never stops in games)** | Not supported | Not supported |
+| **Automatic OLED Sleep & Screensaver Mirror** | **Blanks to `#000000` (100% pixels off) with Windows monitors & wakes in `< 50 ms`** | Stays lit or requires manual toggle | Stays lit when monitors sleep |
+
+---
+
+## 3. Infinite-Loop Videos, Animated Wallpapers & GIFs (`video_hud` & `video`)
+
+You can turn your curved AMOLED screen into an animated **live wallpaper display** — either **combined with any of the 5 real-time telemetry HUDs (`mode = "video_hud"`)** or as a **100% clean, borderless fullscreen looping video (`mode = "video"`)**:
+
+![Animated Demo: Loop Video Modes & Aspect Ratios (Fit vs 20:9 Fill + HUD 5 vs Clean Fullscreen)](assets/video_loop_aspect_demo.gif)
+
+### What You Can Put on Infinite Loop
+- **Supported Formats:** `.mp4` (`H.264 / HEVC / AV1`), `.mkv`, `.webm`, `.mov`, `.avi`, and animated `.gif` files (`-stream_loop -1` seamless gapless looping).
+- **Popular Loop Ideas:**
+  - **2K / 4K 60fps Scenic & Nature Loops** (ocean waves, rain, space/nebula flythroughs, city skylines).
+  - **Anime, Gaming & Cyberpunk Live Wallpapers** (Wallpaper Engine exported `.mp4` / `.webm` loops).
+  - **Dark Minimal AMOLED Loops** (abstract neon geometry, liquid metal, or particle waves over `#000000` true black).
+  - **Custom PC Build / Hardware Showcase Loops** (ROG / GeForce RTX / custom rig animations).
+
+### 3 Aspect Ratio Modes (`video_aspect`)
+1. **`fit` *(Default — Ideal for `HUD 4`)*:** Preserves the video's full vertical height with original `16:9` or `4:3` proportions and `#000000` pure-black side pillars — tucking neatly behind `HUD 4`'s left and right telemetry wings without cropping a single pixel of your video.
+2. **`fill` *(100% Edge-to-Edge `20:9` Widescreen — Ideal for `HUD 5` or `video`)*:** Performs a proportional center-crop zoom so `16:9` videos fill **every single pixel of the `1600×720` (`20:9`) curved AMOLED canvas** from left edge to right edge.
+3. **`stretch`:** Stretches any video horizontally to `1600×720`.
+
+![20:9 Fullscreen Fill Loop Video with HUD 5 Minimal Bottom Bar](assets/hud5_widescreen_fill.png)
+
+### Zero CPU Bottleneck & Zero USB Saturation
+Even if you select a heavy `2560×1440 60fps` `.mp4` file:
+- Decoding is automatically offloaded to your GPU's dedicated hardware video engine (**NVIDIA `CUDA NVDEC`** → **Direct3D 11 `D3D11VA` for AMD/Intel/NVIDIA** → CPU fallback), keeping CPU usage near **0% while gaming**.
+- Frame pacing is smoothly downsampled to the USB 2.0 safe ceiling (`15–30 FPS`) with automatic `50–68 KB` JPEG payload regulation so the screen **never drops connection**.
+- **How to load a video in 2 clicks:** Right-click the System Tray icon → **`Pick Local Video / GIF File (.mp4, .mkv, .gif)...`**, choose any file on your PC, and it starts looping immediately!
+
+---
+
+## 4. Complete Screen Anatomy & Hardware Sensors Used (`①` to `⑫`)
+
+### Desktop Mode (`240 Hz`) vs. Automatic 3D Gaming Mode (`Gold FPS`)
+When you launch any 3D game, the top bar automatically shifts from Desktop `Hz` + `DWM 1% Low` into **Gold 3D Gaming Telemetry** while your background loop video or live security camera keeps playing uninterrupted:
+
+![In-Game 3D Telemetry Showcase](assets/hud4_gaming_showcase.png)
+
+### Part-by-Part Breakdown (`①` through `⑫`)
 
 ![Numbered Screen Anatomy Guide for HUD 4](assets/hud4_annotated_guide.png)
 
-### `①` Active Source Badge & Motherboard ATX / CMOS Voltage Rails (Top-Left)
-- **What it displays:**
-  - Live emerald status dot with the active `RTSP` camera name, `NVR P2P` channel, local video badge, or `KERNEL TELEMETRY // 24/7`.
-  - **Line 1 (ATX Power Rails):** Real-time **`+3.3V`**, **`+5V`**, and **`+12V`** motherboard voltage readings.
-  - **Line 2 (Board Health):** **`BAT CMOS` (`3V` CR2032 battery)** voltage and physical motherboard temperature (**`MB °C`**).
-- **Sensors & data sources used:**
-  - **Direct Super I/O Silicon Access:** Queries the motherboard Super I/O controller (such as **Nuvoton `NCT6798D`**, Bank 4 on LPC ports `0x0295 / 0x0296`, synchronized via the global hardware mutex `Global\Access_ISABUS.HTP.Method`) through the signed `\\.\PawnIO` kernel driver (`LpcIO.bin`), applying exact hardware scaling registers (`0x83` `+3.3V`, `0x81` `+5V`, `0x84` `+12V`, `0x88` `VBAT CMOS 3V`).
-  - **Automatic Fallback:** Seamlessly fuses readings from *FanControl* (`\\.\pipe\FanControl`) or *HWiNFO64* (Shared Memory / non-expiring Gadget Registry `HKCU\Software\HWiNFO64\VSB`) when available.
+#### `①` Active Source Badge & Motherboard ATX / CMOS Voltage Rails *(Top-Left)*
+- **Displays:** Live emerald indicator + source title (`LIVE // RTSP`, `NVR P2P`, `VIDEO LOOP`, or `KERNEL TELEMETRY // 24/7`), real-time **`+3.3V`**, **`+5V`**, and **`+12V`** ATX rails on line 1, and **`BAT CMOS` (`3V` CR2032 battery)** + motherboard temperature (**`MB °C`**) on line 2.
+- **Hardware Sensors Used:** Direct LPC Super I/O register reads (e.g., **Nuvoton `NCT6798D`** Bank 4 on `0x0295 / 0x0296`, synchronized via `Global\Access_ISABUS.HTP.Method`) through signed `\\.\PawnIO` (`LpcIO.bin`), with automatic fallback fusion from *FanControl* (`\\.\pipe\FanControl`) or *HWiNFO64* (`Shared Memory` / non-expiring `HKCU\Software\HWiNFO64\VSB` Gadget Registry).
 
-### `②` Dynamic System Health & Alert Box (`STATES: OK`)
-- **What it displays:** Real-time hardware status module embedded in the top-left wing. Displays **`OK`** in emerald green under nominal conditions, and automatically shifts color, border glow, and status code to **Amber (Warning)** or **Coral Red (Critical)** whenever an electrical or thermal anomaly is detected *(see full threshold table in [Section 3](#3-intelligent-hardware-diagnostics--alert-system-states))*.
+#### `②` Dynamic System Health & Alert Box (`STATES: OK`)
+- **Displays:** Instant hardware health status (`OK` in emerald green, shifting automatically to **Amber Warning** or **Coral-Red Critical** with the exact fault code whenever thermal throttling, ATX voltage drift, or low CMOS battery occurs — see [Section 5](#5-intelligent-hardware-diagnostics--alert-system-states)).
 
-### `③` System RAM Telemetry (Top-Center Trapezoid — Left Section)
-- **What it displays:** Used physical memory in `GB` (`31 px` bold), total installed RAM, utilization percentage, and a 24-segment cyan-to-violet LED bar.
-- **Sensors & data sources used:** Native Win32 kernel `GlobalMemoryStatusEx` (`ullTotalPhys`, `ullAvailPhys`, `dwMemoryLoad`).
+#### `③` System RAM Telemetry *(Top-Center Trapezoid — Left)*
+- **Displays:** Used physical RAM in `GB` (`31 px`), total capacity, load percentage, and a 24-segment cyan-to-violet LED bar.
+- **Hardware Sensors Used:** Native Win32 kernel `GlobalMemoryStatusEx`.
 
-### `④` Primary Display Refresh Rate (`Hz`) & Giant Live 3D `FPS` Counter (`60 px`)
-- **What it displays:**
-  - **On Desktop (no active 3D game):** Displays your primary monitor's live refresh rate in crisp white/cyan (e.g., **`240 Hz` · `MONITOR 2K`**).
-  - **In 3D Games:** Automatically switches to **Gold** to show **instantaneous real-time 3D FPS** alongside the cleaned executable tag (e.g., `3D · CYBERPUNK`, `3D · ZENLESSZONE`), automatically excluding browsers, IDEs, and desktop helper processes.
-- **Sensors & data sources used:**
-  - **Direct In-RAM Windows Kernel ETW:** Subscribes to `Microsoft-Windows-DXGI` (`Event 42: Present::Start`, filtering out `DXGI_PRESENT_TEST` occlusion probes) and `Microsoft-Windows-D3D9` (`Event 1: Present::Start`), isolating the primary high-throughput `IDXGISwapChain` pointer per process with **zero DLL injection** and **100% anti-cheat compatibility**.
-  - **Pure OpenGL Fallback:** Automatically reads `RTSSSharedMemoryV2` (*RivaTuner Statistics Server*) if a legacy pure-OpenGL title runs outside DXGI.
-  - **Desktop Refresh Rate:** `EnumDisplaySettingsW(ENUM_CURRENT_SETTINGS)`.
+#### `④` Primary Monitor Refresh (`Hz`) & Giant Live 3D `FPS` Counter (`60 px`)
+- **Displays:** Desktop refresh rate (e.g., **`240 Hz` · `MONITOR 2K`**) on desktop, automatically switching to **Gold real-time 3D `FPS`** + cleaned game name (e.g., `3D · CYBERPUNK`) when any 3D game runs.
+- **Hardware Sensors Used:** 100% in-RAM Windows Kernel ETW session (`Microsoft-Windows-DXGI` Event 42 `Present::Start` + `Microsoft-Windows-D3D9` Event 1 `Present::Start`), isolating the primary high-throughput `IDXGISwapChain` without injecting DLLs (100% anti-cheat safe), plus automatic `RTSSSharedMemoryV2` fallback for legacy pure-OpenGL games and `EnumDisplaySettingsW` for desktop Hz.
 
-### `⑤` Frame Pacing Module: Equal-Size `FRAMETIME (ms)` + `1% LOW (10s)` (`36 px`)
-- **What it displays:** Two side-by-side hero columns (`36 px` bold) to the right of the vertical divider:
-  1. **`FRAMETIME` (`ms`):** Exact frame delivery interval in milliseconds (e.g., `4.2 ms` @ 240 FPS, `7.7 ms` @ 130 FPS, `16.7 ms` @ 60 FPS).
-  2. **`1% LOW · 10s` (in-game) / `1% LOW · DWM` (on desktop):** True average framerate of the **slowest 1% of rendered frames over a rolling 10-second window** (standard *MSI Afterburner / RTSS* frame-count definition, chronologically merging per-CPU ETW buffers across all logical processor threads via `QueryPerformanceCounter`).
-  - **Dynamic Fluidity Semaphore:** Colors the `1% LOW` readout in **Mint Green** when `≥ 78%` of current FPS (buttery smooth), **Amber** between `55%–78%`, and **Coral Red** below `55%` (heavy micro-stuttering).
-  - **Desktop Compositor Tracking (`DWM`):** When no 3D game is open, measures real Windows 11 Desktop Window Manager (`dwm.exe`) composition smoothness while ignoring intentional idle VSync pauses on static screens.
+#### `⑤` Frame Pacing Module: Equal-Size `FRAMETIME (ms)` + `1% LOW (10s)` (`36 px`)
+- **Displays:** Side-by-side **`FRAMETIME` (`ms`)** and **`1% LOW · 10s`** (or **`1% LOW · DWM`** on desktop) at equal `36 px` hero font size.
+- **How it works:** Chronologically merges multi-core `QueryPerformanceCounter` ETW buffers across all CPU threads over a **rolling 10-second window** (`up to 4,096 frames`) and computes the true *MSI Afterburner / RTSS*-standard average of the slowest 1% of rendered frames, colored dynamically (**Mint Green** `≥ 78%` smooth, **Amber** `55%–78%`, **Coral Red** `< 55%` micro-stutter). On desktop, measures real Windows 11 `dwm.exe` composition smoothness while ignoring static VSync pauses.
 
-### `⑥` Fan Power PWM Percentages (Top-Right Wing)
-- **What it displays:** Real-time PWM duty cycle (`0%–100%`) and individual segmented bars for all three thermal zones:
-  - **`CPU`** (CPU cooler / AIO pump) in cyan.
-  - **`CHA`** (Chassis / case fans) in emerald green.
-  - **`GPU`** (Graphics card fans) in magenta.
-- **Sensors & data sources used:**
-  - **`GPU %`:** Direct `nvml.dll` (`nvmlDeviceGetFanSpeed_v2`).
-  - **`CPU %` & `CHA %`:** Direct *FanControl* in-RAM Named Pipe (`\\.\pipe\FanControl` `/SensorsRPC/GetAllSensors`), with automatic RPM-to-duty fallback if only tachometer RPMs are available.
+#### `⑥` Fan Power PWM Percentages *(Top-Right)*
+- **Displays:** Live `0%–100%` PWM duty cycle and segmented bars for **`CPU`** (cyan), **`CHA`** (chassis, emerald), and **`GPU`** (magenta).
+- **Hardware Sensors Used:** Direct `nvml.dll` (`nvmlDeviceGetFanSpeed_v2`) for GPU PWM %, and *FanControl* Named Pipe / Super I/O tachometer curve fallback for motherboard headers.
 
-### `⑦` Left Main Wing: `[01] CPU` (Temperature, `Usage %`, `Watts`, `Vcore` & Clock)
-- **What it displays:** Clean processor name, live boost clock in **`GHz`**, three large telemetry blocks (`53 px / 51 px / 49 px`) with 24-segment LED bars, real-time **`Vcore`** readout beneath `WATTS`, and a rolling CPU load sparkline:
-  - **`TEMP` (`53 px`):** Silicon package temperature in `°C` (shifts to amber `≥ 73 °C` and red `≥ 85 °C`).
-  - **`USO %` (`51 px`):** Total logical processor utilization.
-  - **`WATTS` (`49 px`) + `Vcore`:** Real CPU package power draw in Watts + live core voltage (e.g., `1.016V`).
-- **Sensors & data sources used:**
-  - **Direct Intel RAPL & Thermal MSRs:** Queries `MSR 0x606` (power unit), `MSR 0x611` (`MSR_PKG_ENERGY_STATUS` energy counter), `MSR 0x1A2` (`TjMax`), and `MSR 0x19C` (`IA32_THERM_STATUS` + hardware `PROCHOT` thermal throttling bit) directly via `\\.\PawnIO` (`IntelMSR.bin`).
-  - **`Vcore`:** Super I/O Bank 4 register `0x80` (`× 0.008 V`).
-  - **`Usage %`:** Native Win32 kernel scheduler times (`GetSystemTimes`).
+#### `⑦` Left Main Wing: `[01] CPU` (`Temp °C`, `Usage %`, `Watts`, `Vcore` & `GHz`)
+- **Displays:** Clean CPU model, live boost clock (`GHz`), oversized `TEMP` (`53 px`), `USO %` (`51 px`), `WATTS` (`49 px`) with live **`Vcore`** (e.g., `1.016V`), 24-segment bars, and rolling CPU load sparkline.
+- **Hardware Sensors Used:** Direct Intel RAPL & Thermal MSRs (`MSR 0x606`, `MSR 0x611` package energy, `MSR 0x1A2` `TjMax`, `MSR 0x19C` die temperature & hardware `PROCHOT` throttling bit) via `\\.\PawnIO` (`IntelMSR.bin`), Super I/O register `0x80` for `Vcore`, and kernel `GetSystemTimes` for CPU load.
 
-### `⑧` Sculpted `#000000` Left Punch-Hole Stealth Cove
-- **What it does:** The 6.67" AMOLED panel inside the Thermalright Wonder Vision originates from a smartphone OLED substrate that has a **physical circular punch-hole** near the left edge (centered at wire coordinates `x ≈ 36, y = 360, radius ≈ 25 px`).
-- Instead of wasting an entire `76 px` vertical strip down the left side of the screen (as official software does by shrinking the resolution), `[01] CPU` integrates a **custom-chamfered `45°` `#000000` stealth cove across `x = 0..71, y = 322..404`** right below the `WATTS` bar and cleanly indents the CPU sparkline beside it — utilizing **100% of the active panel width and height** with zero obscured numbers *(an optional full-strip mask `hide_camera_hole = true` is also available)*.
+#### `⑧` Sculpted `#000000` Left Punch-Hole Stealth Cove
+- **How it works:** The 6.67" Wonder Vision AMOLED substrate has a physical circular smartphone camera punch-hole on its left edge (`x ≈ 36, y = 360, r ≈ 25 px`). `[01] CPU` integrates a chamfered `45°` `#000000` cove around `x = 0..71, y = 322..404` right below `WATTS` and indents only the bottom sparkline — **unlocking 100% edge-to-edge panel area** with zero hidden numbers.
 
-### `⑨` Right Main Wing: `[02] GPU` with Side-by-Side Multi-Diode Temperatures
-- **What it displays:** GPU model name, live core clock in **`GHz`**, and:
-  - **Side-by-Side Multi-Sensor `TEMP` Row:** Automatically displays **all physical thermal diodes exposed by your GPU side-by-side**:
-    - On **NVIDIA RTX 50-series (Blackwell)** cards (where NVIDIA retired the legacy HotSpot sensor, returning a `255 °C` sentinel), displays **`VRAM °C` (GDDR7 memory diode)** alongside **`CORE °C`**.
-    - On **NVIDIA RTX 30/40-series or 3-sensor GPUs**, automatically renders all **3 columns side-by-side**: **`VRAM °C` + `HOT °C` (HotSpot) + `CORE °C`**.
-  - **`USO %` (`51 px`):** GPU 3D engine load.
-  - **`WATTS` (`49 px`):** Real board power draw with milliwatt precision + rolling GPU load sparkline.
-- **Sensors & data sources used:** Direct in-process calls to official NVIDIA driver libraries:
-  - **`nvml.dll`:** `nvmlDeviceGetTemperature`, `nvmlDeviceGetPowerUsage`, `nvmlDeviceGetUtilizationRates`, `nvmlDeviceGetClockInfo`, `nvmlDeviceGetMemoryInfo`, and `nvmlDeviceGetCurrentClocksThrottleReasons` (mask `0x60` for hardware thermal slowdown).
-  - **`nvapi64.dll`:** `NvAPI_QueryInterface(0x65FE3AAD)` (`NvAPI_GPU_ThermalGetSensors`) to read internal GDDR VRAM and HotSpot thermal diodes directly.
+#### `⑨` Right Main Wing: `[02] GPU` with Side-by-Side Multi-Diode Temperatures
+- **Displays:** GPU model, live core clock (`GHz`), **all available GPU thermal sensors side-by-side** in the `TEMP` row, `USO %` (`51 px`), milliwatt-accurate `WATTS` (`49 px`), and rolling GPU load sparkline:
+  - **RTX 50-Series (Blackwell):** Displays **`VRAM °C` (GDDR7)** + **`CORE °C`** side-by-side (automatically filtering Blackwell's retired `255 °C` HotSpot sentinel).
+  - **RTX 30/40-Series & 3-Sensor GPUs:** Automatically displays **`VRAM °C` + `HOT °C` (HotSpot) + `CORE °C`** side-by-side.
+- **Hardware Sensors Used:** Direct `nvml.dll` + `nvapi64.dll` (`NvAPI_GPU_ThermalGetSensors` `0x65FE3AAD`).
 
-### `⑩` Lower Side Wings: `[03] DISCOS // NVMe & SSD` and `[04] DISCOS // SECUNDARIOS`
-- **What it displays:** Up to **4 physical storage drives**, automatically sorted by speed tier (**NVMe -> SATA SSD -> HDD**), displaying for each drive:
-  - Physical drive index, media badge (`[NVMe]`, `[SSD]`, `[HDD]`), and model name.
-  - **Live temperature in `°C`** color-coded against the drive's own warning/critical thresholds (or emerald `OK` if a secondary HDD omits a thermal attribute).
-  - **Per-drive real-time Read (`R:`) and Write (`W:`) throughput**, dynamically scaling between `KB/s` and `MB/s`, plus an activity/thermal bar.
-- **Sensors & data sources used:** Direct Windows kernel `DeviceIoControl` calls on `\\.\PhysicalDrive0..7` opened with metadata-only access (`dwDesiredAccess = 0`, **never spinning up sleeping mechanical HDDs**):
-  - `IOCTL_DISK_PERFORMANCE` (in-RAM Windows partition manager counters).
-  - `IOCTL_STORAGE_QUERY_PROPERTY` (`StorageDeviceTemperatureProperty = 52` NVMe/S.M.A.R.T. query every 5 s).
+#### `⑩` Storage Wings: `[03] NVMe & SSD` and `[04] Secondary Drives`
+- **Displays:** Up to **4 physical drives** auto-sorted by tier (**NVMe → SATA SSD → HDD**) with live temperature (`°C`) and per-drive real-time **Read (`R:`) / Write (`W:`)** speeds (`KB/s` & `MB/s`).
+- **Hardware Sensors Used:** Metadata-only Win32 `DeviceIoControl` on `\\.\PhysicalDrive0..7` (`IOCTL_DISK_PERFORMANCE` + `IOCTL_STORAGE_QUERY_PROPERTY` `StorageDeviceTemperatureProperty = 52`) — **never wakes sleeping HDDs**.
 
-### `⑪` Bottom-Center Trapezoid: `[05] REAL-TIME NETWORK // DATA IN & DATA OUT`
-- **What it displays:** Live download (**`↓ DATA IN`** in cyan) and upload (**`↑ DATA OUT`** in violet) throughput with automatic `KB/s` <-> `MB/s` scaling and dual independent history waveforms.
-- **Sensors & data sources used:** `GetIfTable` (`iphlpapi.dll`), strictly filtering active physical Ethernet (`IF_TYPE_ETHERNET_CSMACD = 6`) and Wi-Fi (`IF_TYPE_IEEE80211 = 71`) adapters and **deduplicating Windows WFP/QoS virtual filter sub-layers by 6-byte physical MAC address** so throughput is never double-counted and local loopback traffic (`127.0.0.1` RTSP tunnels) is ignored.
+#### `⑪` Bottom-Center Trapezoid: `[05] Real-Time Network // DATA IN & DATA OUT`
+- **Displays:** Live download (`↓ DATA IN`) and upload (`↑ DATA OUT`) auto-scaling between `KB/s` and `MB/s` with dual independent history graphs.
+- **Hardware Sensors Used:** `iphlpapi.dll` `GetIfTable`, filtering physical Ethernet/Wi-Fi NICs and deduplicating Windows WFP/QoS virtual filter layers by 6-byte physical MAC address.
 
-### `⑫` Open Central Tactical Viewport (`964 × 518 px` Clear Camera / Video Window)
-- **What it displays:** Subtle edge-hugging HUD reticle leaving the entire center unobstructed for live **`RTSP` IP security cameras**, remote **`Dahua P2P / SmartPSS` NVR feeds**, **60 fps local videos**, or `#000000` pure AMOLED black in sensor-only mode.
+#### `⑫` Open Central Tactical Viewport (`964 × 518 px`)
+- **Displays:** Unobstructed central window for **looping 60fps videos/GIFs**, **live `RTSP` IP cameras**, **remote `Dahua P2P` NVR channels**, or `#000000` pure AMOLED black.
 
 ---
 
-## 3. Intelligent Hardware Diagnostics & Alert System (`STATES`)
+## 5. Intelligent Hardware Diagnostics & Alert System (`STATES`)
 
-The **`STATES`** module (present across all 5 HUDs) evaluates electrical and thermal health every `500 ms` using the following priority rules:
+Audited every `500 ms` across all 5 HUDs:
 
 | Alert Level | Display Code | Trigger Condition |
 | :--- | :--- | :--- |
-| **Nominal (Green)** | `OK` | All ATX voltage rails, CMOS battery, fans, and temperatures within nominal range. |
-| **Critical (Red)** | `THROTTLE!` / `GPU LIMIT!` | CPU asserted hardware `PROCHOT` (`MSR 0x19C`) or GPU triggered *Hardware Thermal Slowdown* (`NVML`). |
-| **Critical (Red)** | `12V CRIT!` / `5V CRIT!` / `3.3V CRIT!` | ATX rail outside `±8%` (`12V` outside `11.04–12.96V`, `5V` outside `4.60–5.40V`, `3.3V` outside `3.04–3.56V`). |
-| **Warning (Amber)** | `12V ALERTA` / `5V ALERTA` / `3.3V ALERTA` | ATX rail outside ATX `±5%` spec (`12V` outside `11.40–12.60V`, `5V` outside `4.75–5.25V`, `3.3V` outside `3.135–3.465V`). |
-| **Critical / Amber** | `BAT 3V!` / `BAT 3V` | `CMOS CR2032` motherboard battery low (`< 2.75V` warning, `< 2.55V` critical). |
+| **Nominal (Green)** | `OK` | All ATX voltage rails, CMOS battery, fans, and temperatures within safe limits. |
+| **Critical (Red)** | `THROTTLE!` / `GPU LIMIT!` | CPU hardware `PROCHOT` (`MSR 0x19C`) or GPU *Hardware Thermal Slowdown* (`NVML`). |
+| **Critical (Red)** | `12V CRIT!` / `5V CRIT!` / `3.3V CRIT!` | ATX rail outside `±8%` (`12V`: `11.04–12.96V`, `5V`: `4.60–5.40V`, `3.3V`: `3.04–3.56V`). |
+| **Warning (Amber)** | `12V ALERTA` / `5V ALERTA` / `3.3V ALERTA` | ATX rail outside `±5%` spec (`12V`: `11.40–12.60V`, `5V`: `4.75–5.25V`, `3.3V`: `3.135–3.465V`). |
+| **Critical / Amber** | `BAT 3V!` / `BAT 3V` | Motherboard `CR2032 CMOS` battery low (`< 2.75V` warning, `< 2.55V` critical). |
 | **Critical / Amber** | `CPU TEMP!` / `CPU ALTA` | CPU temperature `≥ 85 °C` (warning) or `≥ 92 °C` (critical). |
 | **Critical / Amber** | `GPU TEMP!` / `GPU ALTA` | GPU Core `≥ 83 °C` (warning) or `≥ 88 °C` / HotSpot `≥ 100 °C` (critical). |
-| **Critical / Amber** | `NVMe / HDD TEMP` | Any drive exceeds its NVMe/S.M.A.R.T. warning or critical temperature (`60 °C / 70 °C` default). |
-| **Warning (Amber)** | `FAN ALERT` / `RAM > 95%` | CPU fan at `0 RPM` while CPU `> 65 °C`, or system RAM usage above `95%`. |
+| **Critical / Amber** | `NVMe / HDD TEMP` | Drive exceeds its NVMe/S.M.A.R.T. warning or critical threshold (`60 °C / 70 °C` default). |
+| **Warning (Amber)** | `FAN ALERT` / `RAM > 95%` | CPU fan at `0 RPM` while CPU `> 65 °C`, or physical RAM usage `> 95%`. |
 
 ---
 
-## 4. The 5 Interchangeable HUD Designs
+## 6. The 5 Interchangeable HUD Designs
 
-Switch live between **5 complete full-panel HUD layouts** from the system tray menu or via `hud_style` in `config.toml`:
+Switch instantly from the System Tray menu (`Interchangeable HUD Design`) or set `hud_style` in `config.toml`:
 
-### `hud4` — Tactical Open-Center Cockpit *(Default & Recommended for Cameras / Video)*
-Engineered to frame live 4:3 or 16:9 camera/video streams in the center without obstructing the view, with oversized telemetry readouts and the sculpted punch-hole cove.
+### `hud4` — Tactical Open-Center Cockpit *(Default — Ideal for Loop Videos & Live Cameras)*
 ![HUD 4 Pure Black OLED Mode](assets/hud4_preview.png)
 
 ### `hud1` — Industrial Orange & Radial Gauges
-Inspired by industrial sensor panels featuring circular load/power arcs, shaded history waveforms, ATX/CMOS voltage rails, and segmented fan PWM bars.
 ![HUD 1 Industrial Orange](assets/hud1_preview.png)
 
 ### `hud2` — Technical Blueprint (3-Column Architecture)
-Clean symmetrical 3-column engineering layout (`CPU + RAM` | `GPU + Network Analyzer` | `4 Drives + FPS/1% Low + Fan PWM`) in ice-cyan and emerald.
 ![HUD 2 Technical Blueprint](assets/hud2_preview.png)
 
 ### `hud3` — Cyber Matrix Neon (Cyan & Magenta)
-Color-coded telemetry chambers for CPU (`Cyan`), GPU (`Magenta`), Dedicated VRAM (`Violet`), dual-stream network analyzer, and 4-bay storage thermal array.
 ![HUD 3 Cyber Matrix](assets/hud3_preview.png)
 
-### `hud5` — Minimal Bottom Dock Bar
-Leaves ~`85%` of the upper screen completely open for large camera/video viewing while condensing all 8 core metrics + `STATES` into a sleek bottom bar.
+### `hud5` — Minimal Bottom Dock Bar *(Maximum Screen Area for Loop Wallpapers & Cameras)*
 ![HUD 5 Minimal Bottom Bar](assets/hud5_preview.png)
 
 ---
 
-## 5. The 7 Display Modes & Camera / Video Sources
+## 7. Live IP Security Cameras (`RTSP`) & Remote `Dahua P2P` NVRs
 
-Selectable on the fly from the right-click tray menu or via `mode` in `config.toml`:
+Monitor your home, studio, or office cameras live on your PC case / desk OLED screen — even while playing fullscreen 3D games:
 
-1. **`dashboard`** — Telemetry HUD only over **`#000000` pure AMOLED black** (black pixels are physically powered off for zero light bleed and maximum contrast).
-2. **`rtsp_hud`** — Live IP `RTSP` camera stream background + selected telemetry HUD overlay.
-3. **`rtsp`** — Fullscreen clean IP `RTSP` camera stream only.
-4. **`camera_hud`** — Live `Dahua P2P / SmartPSS` NVR channel background + telemetry HUD overlay.
-5. **`camera`** — Fullscreen clean `Dahua P2P / SmartPSS` NVR channel only.
-6. **`video_hud`** — Infinite-loop local video file (`.mp4`, `.mkv`, `.webm`, `.avi`, `.mov`, `.gif`) + telemetry HUD overlay.
-7. **`video`** — Fullscreen local video loop only.
-
-> **Universal Camera URL Parser:** Supports standard **RTSP** (`rtsp://`, `rtsps://` for Hikvision `/Streaming/Channels/101`, Dahua `/cam/realmonitor`, Tapo, EZVIZ, Reolink, Amcrest — including passwords containing `@` symbols), as well as **Dahua/Imou TCP NetSDK ports** (`37777` / `40777` via `dhnetsdk.dll` + `dhplay.dll` when SmartPSS is installed) and one-click switching between *Main Stream HD* and *Sub-Stream*.
+- **1-Click Clipboard RTSP Import:** Copy any `rtsp://username:password@ip:554/...` URL (`Ctrl + C`), right-click the tray icon → **`Custom RTSP / IP Cameras`** → **`+ Add RTSP camera from Clipboard`**. Supports Hikvision, Dahua, EZVIZ, Tapo, Reolink, Amcrest, Ubiquiti, and complex passwords containing `@` symbols, plus Dahua/Imou TCP NetSDK ports (`37777` / `40777`).
+- **Remote Dahua NVR / SmartPSS P2P Serial Support:** Enter your own `nvr_serial`, `nvr_user`, and `nvr_password` in `config.toml` (with `dh-fwd.exe` placed in the app folder; its `dh-fwd.log` is locked to `0 bytes` Read-Only automatically). If *SmartPSS* is installed on the PC, channel names are imported automatically.
+- **Instant Global Hotkey Switching (`Ctrl + Alt + Left / Right Arrow`):** Cycle backward or forward across all your RTSP and P2P cameras anytime without leaving your game or active window.
+- **Optional Auto-Carousel:** Disabled by default (`camera_carousel_sec = 0`) so your view never changes unexpectedly, with optional `15 s`, `30 s`, or `60 s` rotation from the tray menu.
 
 ---
 
-## 6. Advanced Features, OLED Protection & Extra Controls
+## 8. OLED Lifespan Protection, Global Hotkeys & Extra Controls
 
-- **Dedicated GPU Hardware Video Decoding (`NVDEC CUDA / D3D11VA`):**
-  - `FFmpeg` automatically negotiates **`-hwaccel cuda` (NVIDIA NVDEC engine) -> `-hwaccel d3d11va` (Direct3D 11 Video Acceleration for NVIDIA/AMD/Intel) -> `CPU`**, offloading H.264/HEVC camera and video decoding away from the CPU.
-  - Built-in **Pre-IDR Green-Frame Filter**: automatically drops uninitialized `YUV(0,0,0)` green P-frames when connecting mid-GOP to live RTSP streams until the first clean keyframe arrives.
-- **Uninterrupted Camera Monitoring While Gaming:** Launching a 3D game **never pauses or disconnects your live security cameras** — streams remain active on the dedicated NVDEC hardware engine while the HUD seamlessly switches to Gold 3D FPS mode.
-- **Global Keyboard Shortcuts (`Ctrl + Alt + Left / Right Arrow`):**
-  - Registered system-wide (`RegisterHotKey`): switch to the previous or next camera anytime (even while inside a fullscreen game) across all configured P2P channels and custom `[[rtsp_cameras]]`.
-- **Optional Camera Carousel:**
-  - **Disabled by default (`camera_carousel_sec = 0`)** so the view never switches away while you are actively watching an event, with optional **`15 s`**, **`30 s`**, or **`60 s`** auto-rotation in the tray menu.
-- **Automatic Windows Monitor Off & Screensaver Mirroring (`mirror_monitor_sleep`):**
-  - Listens to Windows kernel power notifications (`GUID_CONSOLE_DISPLAY_STATE`) and detects active Windows screensavers (`scrnsave.scr`, ignoring Control Panel mini-previews `/p`).
-  - Whenever Windows turns off your desktop monitors or activates a black screensaver, the Thermalright AMOLED automatically blanks to **`#000000` pure black (100% pixels off)** while keeping the stream warm for **`< 50 ms` instant wake-up** on mouse/keyboard activity (pausing the stream only after >15 minutes of continuous overnight monitor sleep).
-- **3 Video Aspect Ratio Modes (`video_aspect`):**
-  - **`fit` (Default):** Preserves full proportional height inside the panel with `#000000` OLED side pillars (aligning flush behind `HUD 4`'s side wings).
-  - **`fill`:** Fills the entire `20:9` widescreen canvas via proportional center-crop zoom.
-  - **`stretch`:** Stretches video horizontally across `1600×720`.
-- **Orbital Anti-Burn-In (`anti_burn_in`):** Imperceptible `±3 px` sinusoidal pixel-shift every 2 minutes in static `dashboard` mode.
-- **4-Way Rotation (`0°`, `90°`, `180°`, `270°`)** *(including a dedicated portrait layout)* and **Software Brightness Control (`15%–100%`)**.
-- **Zero-Polling Live Config Reload:** Uses Win32 `FindFirstChangeNotificationW` kernel events so pressing `Ctrl + S` in `config.toml` applies changes live in `< 1 s` with zero periodic disk polling.
+- **Automatic Windows Monitor Off & Black Screensaver Mirroring (`mirror_monitor_sleep = true`):**
+  - Hooks Windows `GUID_CONSOLE_DISPLAY_STATE` power events and active `scrnsave.scr` state. Whenever your main monitors turn off or your Windows screensaver activates, the AMOLED panel automatically turns **100% off (`#000000` pure black)** while keeping video/camera streams warm for **`< 50 ms` instant wake-up** the moment you touch your mouse or keyboard (pausing streams only after >15 minutes of overnight sleep).
+- **Orbital Anti-Burn-In (`anti_burn_in = true`):** Smooth `±3 px` sinusoidal pixel-shift every 2 minutes in static `dashboard` mode.
+- **4-Way Rotation (`0°`, `90°`, `180°`, `270°`)** with automatic portrait layout adaptation and **Software Brightness (`15%–100%`)**.
+- **Live Screen Capture (`--capture` or Tray Menu):** Saves an exact `1600×720` `.png` snapshot of whatever is currently displayed on the Thermalright screen.
+- **Zero-Polling Instant Hot-Reload:** Kernel `FindFirstChangeNotificationW` applies any `Ctrl + S` edit in `config.toml` in `< 1 s`.
 
 ---
 
-## 7. System Tray Interactive Context Menu
+## 9. System Tray Interactive Context Menu
 
-Right-clicking the system tray icon (next to the Windows clock) gives instant access to every setting:
+Right-click the tray icon next to your Windows clock to control everything live:
 
-- **Primary Display Mode:** Pure-Black OLED Dashboard / RTSP + HUD / RTSP Only / Dahua P2P + HUD / P2P Only / Local Video + HUD / Video Only.
-- **Interchangeable HUD Design:** Instant switch between `HUD 4`, `HUD 1`, `HUD 2`, `HUD 3`, and `HUD 5`.
-- **Custom RTSP / IP Cameras:**
-  - Click any saved camera to switch immediately.
-  - **`+ Add RTSP camera from Clipboard (Ctrl+C)`:** Copy any `rtsp://...` URL, click this option, and the app validates, saves, and streams it immediately.
-  - Toggle *Main Stream HD* vs *Lightweight Sub-Stream*.
-- **Dahua P2P / SmartPSS Cameras:** Shortcut to configure your P2P Serial/Username/Password, channel selector (`CH01..CH16+`, auto-reading channel names if *SmartPSS* is installed), and *Sub-Stream* toggle.
-- **Camera Switching & Carousel:** `◄ Previous Camera` / `► Next Camera` (`Ctrl+Alt+Arrows`) and Carousel interval (`Disabled` / `15 s` / `30 s` / `60 s`).
-- **Pick Local Video / GIF File (`.mp4, .mkv, .gif`)...:** Native Windows file dialog.
-- **Aspect Ratio:** `Proportional Fit + Black Bars`, `Fill Full Screen (Zoom)`, or `Stretch 20:9`.
-- **Display & Power Options:** `Target FPS` (`15 / 20 / 25 / 30 / 60`), `Rotation` (`0° / 90° / 180° / 270°`), `OLED Brightness` (`100% / 80% / 60% / 40%`), `Left Punch-Hole Full Strip Mask`, `Anti-Burn-In`, **`Mirror Windows Monitor Sleep / Screensaver`**, and **`Start Automatically with Windows`**.
-- **Built-In Utilities:**
-  - **`Capture Current Screen Image (.png)`:** Saves the exact `1600×720` frame currently displayed on the Thermalright panel to `captura_pantalla_thermalright.png` and opens it.
-  - **`Edit Configuration (config.toml)`** *(also triggered by double-clicking the tray icon)*.
-  - **`View Diagnostic Log (from RAM)`:** Materializes the in-RAM diagnostic ring buffer to `hwinfo-oled.log` on demand.
+```text
+├── OLED 87AD:70DB Connected (SSCRM-V3, 1600x720)
+├── Live Telemetry / Camera Status & Current 3D FPS / Hz
+├── ──────────────────────────────────────────────
+├── Mode: Pure-Black OLED Dashboard
+├── Mode: RTSP / IP Camera + Sensor HUD
+├── Mode: RTSP / IP Camera Only
+├── Mode: Dahua P2P Camera + Sensor HUD
+├── Mode: Dahua P2P Camera Only
+├── Mode: Local Loop Video + Sensor HUD
+├── Mode: Local Loop Video Only
+├── ──────────────────────────────────────────────
+├── Interchangeable HUD Design          ► (HUD 4 / HUD 1 / HUD 2 / HUD 3 / HUD 5)
+├── Custom RTSP / IP Cameras            ► (Camera List / + Add from Clipboard / Main vs Sub-Stream)
+├── Dahua P2P / SmartPSS Cameras        ► (Configure P2P / CH01..CH16+ / Sub-Stream Toggle)
+├── Camera Switching & Carousel Mode    ► (◄ Prev / ► Next [Ctrl+Alt+Arrows] / Off / 15s / 30s / 60s)
+├── Pick Local Video / GIF File...
+├── Aspect Ratio (Cameras / Video)      ► (Proportional Fit + Black Bars / 20:9 Fill Zoom / Stretch)
+├── ──────────────────────────────────────────────
+├── Target FPS                          ► (15 / 20 / 25 / 30 / 60 FPS)
+├── Screen Rotation                     ► (0° / 90° / 180° / 270°)
+├── OLED Brightness                     ► (100% / 80% / 60% / 40%)
+├── Full Left Strip Punch-Hole Mask (76px)
+├── OLED Anti-Burn-In Pixel Shift
+├── Mirror Windows Monitor Sleep / Screensaver
+├── Start Automatically with Windows
+├── ──────────────────────────────────────────────
+├── Capture Current Screen Image (.png)
+├── Edit Configuration (config.toml)
+├── View Diagnostic Log (from RAM)
+└── Exit
+```
 
 ---
 
-## 8. Quick Installation & System Requirements
+## 10. Quick Installation & System Requirements
 
-### Option 1: Single-File Windows Installer (Recommended)
-1. Download **[`Thermalright-OLED-HUD-Setup-v1.0.0.exe`](https://github.com/hecthork/thermalright-oled-hud/releases/latest)** from **Releases** *(a clean `Portable .zip` archive is also provided)*.
-2. Run the installer *(recommended: right-click -> **Run as administrator** so it can register UAC-free elevated logon autostart for Kernel ETW FPS and `PawnIO` direct hardware telemetry)*.
-3. The setup wizard installs the clean binary to `%LOCALAPPDATA%\Programs\Thermalright-OLED-HUD`, creates a **blank `config.toml`** ready for your own settings/cameras, adds Desktop & Start Menu shortcuts, and creates `Uninstall.bat`.
+### Option 1: Single-File Windows Installer *(Recommended)*
+1. Download **[`Thermalright-OLED-HUD-Setup-v1.0.0.exe`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.0.0.exe)** *(or **[`Thermalright-OLED-HUD-Portable-v1.0.0.zip`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.0.0.zip)**)*.
+2. Right-click → **Run as administrator** *(recommended so Setup can register UAC-free elevated logon autostart for Kernel ETW FPS and direct `PawnIO` hardware telemetry)*.
+3. Setup installs `thermalright-oled-hud.exe` to `%LOCALAPPDATA%\Programs\Thermalright-OLED-HUD`, generates a **clean blank `config.toml`**, creates Desktop & Start Menu shortcuts, and includes `Uninstall.bat`.
 
-### Requirements & Optional Dependencies
+### Requirements & Optional Components
 - **OS:** Windows 10 or Windows 11 (`x64`).
-- **USB Display Driver:** Thermalright WinUSB driver for `VID_87AD&PID_70DB` *(automatically present if TRCC's base driver was ever installed; keep TRCC closed so it does not lock the USB interface)*.
-- **`ffmpeg.exe` *(optional — required only for RTSP cameras or local video files)*:** Place `ffmpeg.exe` in the app folder or in your Windows `PATH` (also auto-detects `C:\Program Files\TRCCCAP\ffmpeg.exe` if present).
-- **`PawnIO` / *FanControl* *(optional — recommended for 24/7 direct motherboard voltages & CPU RAPL Watts)*:** If [*FanControl*](https://getfancontrol.com/) or [*PawnIO*](https://pawnio.eu/) is installed, its signed modules are used automatically for direct silicon reads without HWiNFO64.
-- **`dh-fwd.exe` *(optional — required only for remote Dahua P2P serial tunneling)*:** Place `dh-fwd.exe` next to the executable (its `dh-fwd.log` is automatically locked at `0 bytes` Read-Only to prevent SSD writes).
+- **USB Driver:** Thermalright WinUSB driver for `VID_87AD&PID_70DB` *(installed automatically if TRCC's base driver was ever installed; keep TRCC closed so the USB interface is free)*.
+- **`ffmpeg.exe` *(optional — required for loop videos, GIFs, or RTSP cameras)*:** Place `ffmpeg.exe` in the app folder or in your Windows `PATH` (also auto-detects `C:\Program Files\TRCCCAP\ffmpeg.exe`).
+- **`PawnIO` / *FanControl* *(optional — recommended for 24/7 direct motherboard ATX voltages & Intel RAPL Watts)*:** Automatically utilizes signed modules if [*FanControl*](https://getfancontrol.com/) or [*PawnIO*](https://pawnio.eu/) is installed.
+- **`dh-fwd.exe` *(optional — required only for remote Dahua P2P serial tunneling)*:** Place `dh-fwd.exe` next to the `.exe`.
 
 ---
 
-## 9. Full `config.toml` Reference & CLI Flags
+## 11. Full `config.toml` Reference, CLI Flags & Building from Source
 
-### `config.toml` Parameters
+### `config.toml` Keys
 
 | Key | Allowed Values | Default | Description |
 | :--- | :--- | :--- | :--- |
-| `mode` | `"dashboard"`, `"rtsp_hud"`, `"rtsp"`, `"camera_hud"`, `"camera"`, `"video_hud"`, `"video"` | `"dashboard"` | Active visual mode and HUD overlay state. |
-| `hud_style` | `"hud4"`, `"hud1"`, `"hud2"`, `"hud3"`, `"hud5"` | `"hud4"` | Active interchangeable HUD layout. |
-| `active_rtsp_camera` | `1..N` | `1` | Selected camera index (1-based) in `[[rtsp_cameras]]`. |
+| `mode` | `"dashboard"`, `"rtsp_hud"`, `"rtsp"`, `"camera_hud"`, `"camera"`, `"video_hud"`, `"video"` | `"dashboard"` | Active visual source and HUD visibility. |
+| `hud_style` | `"hud4"`, `"hud1"`, `"hud2"`, `"hud3"`, `"hud5"` | `"hud4"` | Active interchangeable HUD template. |
+| `video_path` | Local file path | `""` | Path to `.mp4 / .mkv / .webm / .mov / .avi / .gif` for infinite-loop playback. |
+| `video_aspect` | `"fit"`, `"fill"`, `"stretch"` | `"fit"` | `fit` (proportional + black OLED bars), `fill` (`20:9` full-bleed zoom), or `stretch`. |
+| `active_rtsp_camera` | `1..N` | `1` | Active camera index (1-based) in `[[rtsp_cameras]]`. |
 | `rtsp_substream` | `true` / `false` | `false` | Requests lightweight Sub-Stream (`true`) or HD Main Stream (`false`). |
-| `nvr_label` | Any string | `"NVR P2P"` | Display label shown on the HUD and tray menu for your P2P NVR. |
-| `nvr_serial` | P2P Serial | `""` | Your Dahua NVR P2P serial number *(empty by default)*. |
+| `nvr_label` | Any string | `"NVR P2P"` | Custom badge label for your P2P NVR. |
+| `nvr_serial` | P2P Serial | `""` | Your Dahua NVR P2P serial *(empty by default)*. |
 | `nvr_user` | Username | `""` | Your Dahua NVR username *(empty by default)*. |
 | `nvr_password` | Password | `""` | Your Dahua NVR password *(empty by default)*. |
-| `camera_channel` | `1..32` | `1` | Active P2P NVR camera channel number. |
-| `camera_substream` | `true` / `false` | `true` | Uses Sub-Stream for smooth remote P2P streaming over the internet. |
-| `video_aspect` | `"fit"`, `"fill"`, `"stretch"` | `"fit"` | Aspect ratio scaling mode for cameras and videos. |
-| `hide_camera_hole` | `true` / `false` | `false` | `false` uses 100% panel coverage with the discreet sculpted cove; `true` masks a `76 px` left strip. |
-| `camera_carousel_sec` | `0` or `5..3600` | `0` | Seconds between automatic camera switches (`0` = disabled). |
-| `mirror_monitor_sleep` | `true` / `false` | `true` | Automatically blanks the OLED (`#000000`) when Windows turns off monitors or runs the screensaver. |
-| `video_path` | File path | `""` | Path to local `.mp4 / .mkv / .webm / .gif` file for `video_hud` / `video` modes. |
-| `fps` | `2..60` | `15` | Target framerate (capped at `30` in video/camera modes for USB 2.0 stability). |
-| `rotation` | `0`, `90`, `180`, `270` | `0` | Display rotation in degrees. |
+| `camera_channel` | `1..32` | `1` | Active P2P NVR camera channel. |
+| `camera_substream` | `true` / `false` | `true` | Uses Sub-Stream for smooth remote internet P2P streaming. |
+| `hide_camera_hole` | `true` / `false` | `false` | `false` uses 100% panel area with the discreet sculpted cove; `true` masks a `76 px` left strip. |
+| `camera_carousel_sec` | `0` or `5..3600` | `0` | Seconds between automatic camera rotations (`0` = disabled). |
+| `mirror_monitor_sleep` | `true` / `false` | `true` | Blanks OLED (`#000000`) when Windows turns off monitors or runs the screensaver. |
+| `fps` | `2..60` | `15` | Target framerate (auto-capped at `30` in video/camera modes for USB 2.0 stability). |
+| `rotation` | `0`, `90`, `180`, `270` | `0` | Display orientation in degrees. |
 | `brightness` | `15..100` | `80` | Software brightness percentage. |
-| `jpeg_quality` | `45..95` | `78` | Base JPEG quality (dynamically regulated in video modes to stay below the `68 KB` SRAM ceiling). |
-| `anti_burn_in` | `true` / `false` | `true` | Enables `±3 px` orbital pixel-shifting in `dashboard` mode. |
+| `jpeg_quality` | `45..95` | `78` | Base JPEG quality (auto-regulated below the `68 KB` SRAM limit for video/cameras). |
+| `anti_burn_in` | `true` / `false` | `true` | `±3 px` orbital pixel-shifting in static `dashboard` mode. |
 
-### Adding Multiple IP / RTSP Cameras
-```toml
-[[rtsp_cameras]]
-name = "Front Entrance"
-url = "rtsp://admin:your_password@192.168.1.50:554/Streaming/Channels/101"
+### Command-Line Flags
+- `thermalright-oled-hud.exe --capture [optional_output.png]` — Captures an exact `1600×720` PNG of the live OLED frame.
+- `thermalright-oled-hud.exe --self-test [output.png]` — Tests `87AD:70DB` WinUSB connection and sends a live telemetry frame.
+- `thermalright-oled-hud.exe --test-rtsp-preview [output.png]` — Tests decoding the first `[[rtsp_cameras]]` stream.
+- `thermalright-oled-hud.exe --test-all-huds <output_dir>` — Generates `.png` previews of all 5 HUD designs.
+- `thermalright-oled-hud.exe --dump-sensors` — Exports all raw detected hardware sensors to `hwinfo-sensors-dump.txt`.
 
-[[rtsp_cameras]]
-name = "Garage"
-url = "rtsp://admin:your_password@192.168.1.51:554/cam/realmonitor?channel=1&subtype=0"
-```
-
-### Command-Line Interface (CLI) Flags
-- `thermalright-oled-hud.exe --capture [optional_output.png]` — Asks the running daemon to save an exact `1600×720` PNG screenshot of the current OLED frame.
-- `thermalright-oled-hud.exe --self-test [output.png]` — Tests WinUSB `87AD:70DB` connectivity, renders live telemetry, and pushes a test frame.
-- `thermalright-oled-hud.exe --test-rtsp-preview [output.png]` — Tests decoding the first configured `[[rtsp_cameras]]` stream and sends a preview frame.
-- `thermalright-oled-hud.exe --test-all-huds <output_dir>` — Generates `.png` previews of all 5 HUD layouts using live system sensors.
-- `thermalright-oled-hud.exe --dump-sensors` — Dumps all raw detected sensor readings to `hwinfo-sensors-dump.txt` and stdout.
-
----
-
-## 10. Building from Source
-
-Requires [Rust](https://rustup.rs/) on Windows (`x86_64-pc-windows-msvc` or `x86_64-pc-windows-gnu`):
-
+### Build from Source
 ```powershell
-# 1. Clone the repository
 git clone https://github.com/hecthork/thermalright-oled-hud.git
 cd thermalright-oled-hud
-
-# 2. Create your local config from the clean template
 Copy-Item config.example.toml config.toml
 
-# 3. Build the optimized main executable
+# Build main optimized executable
 cargo build --release --bin hwinfo-oled
 
-# 4. (Optional) Build the standalone single-file Windows installer (.exe)
+# (Optional) Build single-file Windows installer (.exe)
 cargo build --release --bin Thermalright-OLED-HUD-Setup
 ```
 
