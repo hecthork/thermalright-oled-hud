@@ -1,25 +1,25 @@
-# Configuración de Thermalright OLED 2400x1080 (87AD:70DB) - Telemetría + Cámaras RTSP / P2P
-# Modos disponibles ('mode'):
-#   "dashboard"  -> Solo HUD de sensores sobre negro puro AMOLED (#000000)
-#   "rtsp_hud"   -> Cámara IP / RTSP de fondo + HUD de sensores encima
-#   "rtsp"       -> Solo Cámara IP / RTSP a pantalla completa
-#   "camera_hud" -> Cámara Dahua P2P / SmartPSS de fondo + HUD de sensores encima
-#   "camera"     -> Solo Cámara Dahua P2P / SmartPSS
-#   "video_hud"  -> Video local (.mp4/.mkv/.webm/.gif) + HUD de sensores encima
-#   "video"      -> Solo Video local
+# Thermalright OLED 2400x1080 (87AD:70DB) Configuration - Telemetry + RTSP / P2P Cameras
+# Available display modes ('mode'):
+#   "dashboard"  -> Pure-black AMOLED (#000000) hardware telemetry HUD only
+#   "rtsp_hud"   -> Live IP / RTSP camera background + telemetry HUD overlay
+#   "rtsp"       -> Fullscreen IP / RTSP camera only (no HUD)
+#   "camera_hud" -> Live Dahua P2P / SmartPSS NVR channel + telemetry HUD overlay
+#   "camera"     -> Fullscreen Dahua P2P / SmartPSS NVR channel only
+#   "video_hud"  -> Local video file (.mp4/.mkv/.webm/.gif) loop + telemetry HUD overlay
+#   "video"      -> Fullscreen local video loop only
 #
-# Diseños de HUD ('hud_style'): "hud4" (Visor Táctico Central), "hud1", "hud2", "hud3", "hud5"
+# Interchangeable HUD styles ('hud_style'): "hud4" (Tactical Open-Center Cockpit), "hud1", "hud2", "hud3", "hud5"
 
 mode = "dashboard"
 hud_style = "hud4"
 
-# --- CÁMARAS RTSP / IP PERSONALIZADAS ---
+# --- CUSTOM RTSP / IP CAMERAS ---
 active_rtsp_camera = 1
 rtsp_substream = false
 
-# --- CONEXIÓN OPCIONAL DAHUA P2P / SMARTPSS ---
-# Coloca aquí la etiqueta, número de serie P2P, usuario y contraseña de tu propio grabador NVR/DVR
-# (requiere dh-fwd.exe junto al ejecutable si usas conexión remota por número de serie P2P):
+# --- OPTIONAL DAHUA P2P / SMARTPSS NVR CONNECTION ---
+# Enter your own NVR/DVR label, P2P serial number, username, and password
+# (requires dh-fwd.exe next to the executable when connecting remotely by P2P serial):
 nvr_label = "NVR P2P"
 nvr_serial = ""
 nvr_user = ""
@@ -27,7 +27,7 @@ nvr_password = ""
 camera_channel = 1
 camera_substream = true
 
-# --- VIDEO Y PANTALLA OLED ---
+# --- VIDEO & OLED DISPLAY SETTINGS ---
 video_aspect = "fit"
 hide_camera_hole = false
 camera_carousel_sec = 0
@@ -39,15 +39,15 @@ brightness = 80
 jpeg_quality = 78
 anti_burn_in = true
 
-# --- LISTA DE CÁMARAS RTSP / IP (VACÍA POR DEFECTO) ---
-# Puedes agregar cámaras rápidamente copiando un enlace rtsp:// (Ctrl+C) y haciendo clic derecho
-# en el ícono de bandeja -> "Cámaras RTSP / IP Personalizadas" -> "+ Agregar desde el Portapapeles",
-# o descomentando y rellenando bloques [[rtsp_cameras]] como estos ejemplos:
+# --- CUSTOM RTSP / IP CAMERA LIST (EMPTY BY DEFAULT) ---
+# Quickly add cameras by copying any rtsp:// link (Ctrl+C), right-clicking the system tray icon
+# -> "Custom RTSP / IP Cameras" -> "+ Add RTSP camera from Clipboard",
+# or uncomment and add [[rtsp_cameras]] blocks below:
 #
 # [[rtsp_cameras]]
-# name = "Cámara Entrada"
-# url = "rtsp://usuario:contraseña@192.168.1.50:554/Streaming/Channels/101"
+# name = "Front Entrance"
+# url = "rtsp://username:password@192.168.1.50:554/Streaming/Channels/101"
 #
 # [[rtsp_cameras]]
-# name = "Cámara Patio"
-# url = "rtsp://usuario:contraseña@192.168.1.51:554/cam/realmonitor?channel=1&subtype=0"
+# name = "Backyard"
+# url = "rtsp://username:password@192.168.1.51:554/cam/realmonitor?channel=1&subtype=0"

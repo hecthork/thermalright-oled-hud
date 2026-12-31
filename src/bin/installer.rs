@@ -79,20 +79,20 @@ fn run_ps_hidden(script: &str) -> bool {
 }
 
 fn main() {
-    let title = "Instalador - Thermalright OLED Telemetry & Camera HUD v1.0.0";
+    let title = "Setup - Thermalright OLED Telemetry & Camera HUD v1.0.0";
     let dest_dir = install_target_dir();
     let exe_path = dest_dir.join("thermalright-oled-hud.exe");
     let cfg_path = dest_dir.join("config.toml");
 
     let welcome = format!(
-        "Bienvenido al instalador de Thermalright OLED Telemetry & Camera HUD v1.0.0.\n\n\
-         Carpeta de instalación:\n\
+        "Welcome to the Thermalright OLED Telemetry & Camera HUD v1.0.0 Setup.\n\n\
+         Destination folder:\n\
          {}\n\n\
-         • Instala el ejecutable nativo limpio (sin datos ni cámaras precargadas)\n\
-         • Crea tu archivo config.toml listo para personalizar HUDs y cámaras RTSP / P2P\n\
-         • Crea accesos directos en el Escritorio y Menú Inicio\n\
-         • Incluye desinstalador automático (Desinstalar.bat)\n\n\
-         ¿Deseas instalar Thermalright OLED HUD ahora?",
+         • Installs the native Rust binary (clean default dashboard mode)\n\
+         • Creates a clean config.toml ready for custom HUDs and RTSP / P2P cameras\n\
+         • Adds Desktop and Start Menu shortcuts\n\
+         • Includes a clean uninstaller (Uninstall.bat)\n\n\
+         Do you want to install Thermalright OLED HUD now?",
         dest_dir.display()
     );
 
@@ -113,7 +113,7 @@ fn main() {
     if let Err(e) = fs::create_dir_all(&dest_dir) {
         msg_box(
             title,
-            &format!("No se pudo crear la carpeta de instalación:\n{}\n\nError: {}", dest_dir.display(), e),
+            &format!("Could not create installation directory:\n{}\n\nError: {}", dest_dir.display(), e),
             MB_OK | MB_ICONERROR,
         );
         return;
@@ -123,7 +123,7 @@ fn main() {
         msg_box(
             title,
             &format!(
-                "No se pudo escribir el ejecutable en:\n{}\n\nCierra cualquier instancia abierta e inténtalo de nuevo.\nError: {}",
+                "Could not write executable to:\n{}\n\nPlease close any running instance and try again.\nError: {}",
                 exe_path.display(),
                 e
             ),
@@ -141,20 +141,20 @@ fn main() {
     let _ = fs::write(dest_dir.join("LICENSE.txt"), LICENSE_CONTENT);
 
     let uninstaller_bat = "@echo off\r\n\
-        title Desinstalar Thermalright OLED HUD\r\n\
-        echo Deteniendo servicio Thermalright OLED HUD...\r\n\
+        title Uninstall Thermalright OLED HUD\r\n\
+        echo Stopping Thermalright OLED HUD service...\r\n\
         taskkill /F /IM thermalright-oled-hud.exe >nul 2>&1\r\n\
         schtasks /Delete /TN \"ThermalrightOledHudAutostart\" /F >nul 2>&1\r\n\
         reg delete \"HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\" /v \"ThermalrightOledHud\" /f >nul 2>&1\r\n\
         del /F /Q \"%USERPROFILE%\\Desktop\\Thermalright OLED HUD.lnk\" >nul 2>&1\r\n\
         del /F /Q \"%APPDATA%\\Microsoft\\Windows\\Start Menu\\Programs\\Thermalright OLED HUD.lnk\" >nul 2>&1\r\n\
         echo.\r\n\
-        echo Accesos directos y autoarranque eliminados.\r\n\
-        echo Eliminando carpeta de instalacion...\r\n\
+        echo Shortcuts and startup entries removed.\r\n\
+        echo Removing installation folder...\r\n\
         cd /d \"%TEMP%\"\r\n\
         start /b \"\" cmd /c \"ping 127.0.0.1 -n 2 >nul & rmdir /S /Q \\\"%~dp0\\\"\"\r\n\
         exit\r\n";
-    let _ = fs::write(dest_dir.join("Desinstalar.bat"), uninstaller_bat);
+    let _ = fs::write(dest_dir.join("Uninstall.bat"), uninstaller_bat);
 
     // Create Desktop and Start Menu shortcuts
     let ps_shortcuts = format!(
@@ -175,8 +175,8 @@ fn main() {
     let _ = run_ps_hidden(&ps_shortcuts);
 
     // Optional Windows Autostart configuration
-    let ask_autostart = "¿Deseas iniciar Thermalright OLED HUD automáticamente al encender Windows?\n\n\
-                         (Si ejecutas este instalador como Administrador, se registrará además con soporte completo de sensores de kernel y FPS ETW sin ventana UAC.)";
+    let ask_autostart = "Would you like Thermalright OLED HUD to start automatically when Windows logs in?\n\n\
+                         (If running Setup as Administrator, this also configures UAC-free elevated startup for full Kernel ETW FPS & direct hardware sensor support.)";
     if msg_box(title, ask_autostart, MB_YESNO | MB_ICONQUESTION) == IDYES {
         let ps_autostart = format!(
             "$exe = '{}'; $dir = '{}'; \
@@ -207,10 +207,10 @@ fn main() {
         .spawn();
 
     let done_msg = format!(
-        "¡Instalación completada con éxito!\n\n\
-         • Ubicación: {}\n\
-         • El programa ya está activo en la bandeja del sistema (junto al reloj).\n\n\
-         ¿Deseas abrir config.toml ahora para personalizar tus opciones o agregar tus propias cámaras RTSP / P2P?",
+        "Installation completed successfully!\n\n\
+         • Location: {}\n\
+         • The app is now running in your Windows System Tray (next to the clock).\n\n\
+         Would you like to open config.toml now to customize options or add RTSP / P2P cameras?",
         dest_dir.display()
     );
     if msg_box(title, &done_msg, MB_YESNO | MB_ICONINFORMATION) == IDYES {
