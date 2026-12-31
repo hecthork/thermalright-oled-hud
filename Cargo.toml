@@ -1,0 +1,29 @@
+[package]
+name = "hwinfo-oled"
+version = "1.0.0"
+edition = "2021"
+default-run = "hwinfo-oled"
+license = "MIT"
+description = "Lightweight native Rust telemetry & RTSP/P2P camera HUD streamer for Thermalright 2400x1080 OLED (87AD:70DB)"
+
+[[bin]]
+name = "hwinfo-oled"
+path = "src/main.rs"
+
+[[bin]]
+name = "Thermalright-OLED-HUD-Setup"
+path = "src/bin/installer.rs"
+
+[dependencies]
+tiny-skia = "0.11"
+ab_glyph = "0.2"
+jpeg-encoder = { version = "0.6", features = ["simd"] }
+serde = { version = "1.0", features = ["derive"] }
+toml = "0.8"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = true
+panic = "abort"

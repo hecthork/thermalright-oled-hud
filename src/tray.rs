@@ -1,0 +1,931 @@
+use crate::config::{AppConfig, CustomCamera};
+use crate::p2p::CameraChannel;
+use crate::video::ParsedCameraUrl;
+use crate::win32::*;
+use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+const ID_MODE_DASHBOARD: usize = 51;
+const ID_MODE_RTSP_HUD: usize = 52;
+const ID_MODE_RTSP: usize = 53;
+const ID_MODE_CAMERA_HUD: usize = 54;
+const ID_MODE_CAMERA: usize = 55;
+const ID_MODE_VIDEO_HUD: usize = 56;
+const ID_MODE_VIDEO: usize = 57;
+const ID_PICK_VIDEO: usize = 58;
+const ID_CAM_SUBSTREAM: usize = 59;
+const ID_RTSP_SUBSTREAM: usize = 60;
+const ID_ADD_RTSP_CLIPBOARD: usize = 61;
+const ID_TOGGLE_HOLE_MASK: usize = 62;
+const ID_ASPECT_FIT: usize = 63;
+const ID_ASPECT_FILL: usize = 64;
+const ID_ASPECT_STRETCH: usize = 65;
+
+const ID_HUD_1: usize = 81;
+const ID_HUD_2: usize = 82;
+const ID_HUD_3: usize = 83;
+const ID_HUD_4: usize = 84;
+const ID_HUD_5: usize = 85;
+
+const ID_CAROUSEL_OFF: usize = 90;
+const ID_CAROUSEL_15: usize = 91;
+const ID_CAROUSEL_30: usize = 92;
+const ID_CAROUSEL_60: usize = 93;
+const ID_CAM_PREV: usize = 94;
+const ID_CAM_NEXT: usize = 95;
+
+const ID_CAM_BASE: usize = 600; // 601..632 => SmartPSS channel 1..32
+const ID_RTSP_CAM_BASE: usize = 700; // 701..764 => Custom RTSP camera 1..64
+
+const ID_FPS_15: usize = 101;
+const ID_FPS_20: usize = 105;
+const ID_FPS_25: usize = 102;
+const ID_FPS_30: usize = 103;
+const ID_FPS_60: usize = 104;
+
+const ID_ROT_0: usize = 201;
+const ID_ROT_90: usize = 202;
+const ID_ROT_180: usize = 203;
+const ID_ROT_270: usize = 204;
+
+const ID_BRI_100: usize = 301;
+const ID_BRI_80: usize = 302;
+const ID_BRI_60: usize = 303;
+const ID_BRI_40: usize = 304;
+
+const ID_TOGGLE_BURNIN: usize = 401;
+const ID_TOGGLE_AUTOSTART: usize = 402;
+const ID_TOGGLE_MIRROR_SLEEP: usize = 403;
+const ID_OPEN_CONFIG: usize = 501;
+const ID_OPEN_LOG: usize = 502;
+pub const ID_CAPTURE_OPEN: usize = 503;
+pub const ID_CAPTURE_SILENT: usize = 504;
+const ID_EXIT: usize = 999;
+
+pub struct SharedStatus {
+    pub config: AppConfig,
+    pub cameras: Vec<CameraChannel>,
+    pub usb_status: String,
+    pub hwinfo_status: String,
+    pub measured_fps: f64,
+}
+
+static mut GLOBAL_STATE: Option<Arc<Mutex<SharedStatus>>> = None;
+static mut GLOBAL_STOP: Option<Arc<AtomicBool>> = None;
+
+// Tracks Windows Console Display State (0 = Monitor Off, 1/2 = Monitor On/Dimmed)
+static CONSOLE_DISPLAY_OFF: AtomicBool = AtomicBool::new(false);
+
+const HOTKEY_ID_PREV_CAM: i32 = 0x4F01;
+const HOTKEY_ID_NEXT_CAM: i32 = 0x4F02;
+
+// GUID_CONSOLE_DISPLAY_STATE {6FE69556-704A-47A0-8F24-C28D936FDA47}
+const GUID_CONSOLE_DISPLAY_STATE: GUID = GUID {
+    Data1: 0x6FE6_9556,
+    Data2: 0x704A,
+    Data3: 0x47A0,
+    Data4: [0x8F, 0x24, 0xC2, 0x8D, 0x93, 0x6F, 0xDA, 0x47],
+};
+
+#[repr(C)]
+struct PowerBroadcastSetting {
+    power_setting: GUID,
+    data_length: u32,
+    data: [u8; 4],
+}
+
+pub struct SystemTray {
+    hwnd: HWND,
+    nid: NOTIFYICONDATAW,
+    power_notify: HANDLE,
+}
+
+impl SystemTray {
+    pub fn new(state: Arc<Mutex<SharedStatus>>, stop_flag: Arc<AtomicBool>) -> Option<Self> {
+        unsafe {
+            GLOBAL_STATE = Some(state);
+            GLOBAL_STOP = Some(stop_flag);
+
+            let h_inst = GetModuleHandleW(null());
+            let cls_name = to_wide("ThermalrightOledHudTrayWnd");
+            let icon = LoadIconW(null_mut(), IDI_APPLICATION);
+
+            let wc = WNDCLASSW {
+                style: 0,
+                lpfnWndProc: Some(tray_wnd_proc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
+                hInstance: h_inst,
+                hIcon: icon,
+                hCursor: null_mut(),
+                hbrBackground: null_mut(),
+                lpszMenuName: null(),
+                lpszClassName: cls_name.as_ptr(),
+            };
+            let _ = RegisterClassW(&wc);
+
+            let title = to_wide("HWiNFO64 + RTSP / SmartPSS -> Thermalright OLED");
+            let hwnd = CreateWindowExW(
+                0,
+                cls_name.as_ptr(),
+                title.as_ptr(),
+                0,
+                0,
+                0,
+                0,
+                0,
+                null_mut(),
+                null_mut(),
+                h_inst,
+                null(),
+            );
+            if hwnd.is_null() {
+                return None;
+            }
+
+            let mut nid: NOTIFYICONDATAW = std::mem::zeroed();
+            nid.cbSize = std::mem::size_of::<NOTIFYICONDATAW>() as u32;
+            nid.hWnd = hwnd;
+            nid.uID = 1;
+            nid.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
+            nid.uCallbackMessage = WM_APP_TRAY;
+            nid.hIcon = icon;
+
+            copy_wide_fixed(&mut nid.szTip, "Thermalright OLED (HWiNFO64 + RTSP)");
+            let _ = Shell_NotifyIconW(NIM_ADD, &nid);
+
+            // Register Windows Monitor Off / On power notification
+            let power_notify = RegisterPowerSettingNotification(hwnd, &GUID_CONSOLE_DISPLAY_STATE, 0);
+
+            // Register Global Hotkeys: Ctrl + Alt + Left / Right Arrow to switch cameras anytime!
+            let _ = RegisterHotKey(hwnd, HOTKEY_ID_PREV_CAM, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_LEFT);
+            let _ = RegisterHotKey(hwnd, HOTKEY_ID_NEXT_CAM, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_RIGHT);
+
+            Some(Self {
+                hwnd,
+                nid,
+                power_notify,
+            })
+        }
+    }
+
+    pub fn pump_messages(&mut self, tooltip: &str) {
+        unsafe {
+            copy_wide_fixed(&mut self.nid.szTip, tooltip);
+            let _ = Shell_NotifyIconW(NIM_MODIFY, &self.nid);
+
+            let mut msg: MSG = std::mem::zeroed();
+            while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+                let _ = TranslateMessage(&msg);
+                let _ = DispatchMessageW(&msg);
+            }
+        }
+    }
+}
+
+impl Drop for SystemTray {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = UnregisterHotKey(self.hwnd, HOTKEY_ID_PREV_CAM);
+            let _ = UnregisterHotKey(self.hwnd, HOTKEY_ID_NEXT_CAM);
+            if !self.power_notify.is_null() {
+                let _ = UnregisterPowerSettingNotification(self.power_notify);
+            }
+            let _ = Shell_NotifyIconW(NIM_DELETE, &self.nid);
+            if !self.hwnd.is_null() {
+                let _ = DestroyWindow(self.hwnd);
+            }
+        }
+    }
+}
+
+unsafe extern "system" fn tray_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    w_param: usize,
+    l_param: isize,
+) -> isize {
+    match msg {
+        WM_APP_TRAY => {
+            let ev = (l_param as u32) & 0xFFFF;
+            if ev == WM_RBUTTONUP {
+                show_context_menu(hwnd);
+            } else if ev == WM_LBUTTONDBLCLK {
+                open_file_in_shell(&AppConfig::config_path());
+            }
+            0
+        }
+        WM_COMMAND => {
+            let cmd = w_param & 0xFFFF;
+            handle_menu_command(hwnd, cmd);
+            0
+        }
+        WM_HOTKEY => {
+            let hk_id = w_param as i32;
+            if hk_id == HOTKEY_ID_PREV_CAM {
+                step_camera_from_global(-1);
+            } else if hk_id == HOTKEY_ID_NEXT_CAM {
+                step_camera_from_global(1);
+            }
+            0
+        }
+        WM_POWERBROADCAST => {
+            if w_param == PBT_POWERSETTINGCHANGE && l_param != 0 {
+                let pbs = &*(l_param as *const PowerBroadcastSetting);
+                if pbs.power_setting.Data1 == GUID_CONSOLE_DISPLAY_STATE.Data1 && pbs.data_length >= 1 {
+                    // 0 = Display Off, 1 = Display On, 2 = Display Dimmed
+                    CONSOLE_DISPLAY_OFF.store(pbs.data[0] == 0, Ordering::SeqCst);
+                }
+            }
+            1
+        }
+        WM_DESTROY => {
+            if let Some(stop) = (*std::ptr::addr_of!(GLOBAL_STOP)).as_ref() {
+                stop.store(true, Ordering::SeqCst);
+            }
+            PostQuitMessage(0);
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, w_param, l_param),
+    }
+}
+
+unsafe fn show_context_menu(hwnd: HWND) {
+    let Some(state_arc) = (*std::ptr::addr_of!(GLOBAL_STATE)).as_ref() else {
+        return;
+    };
+    let Ok(st) = state_arc.lock() else {
+        return;
+    };
+
+    let menu = CreatePopupMenu();
+    if menu.is_null() {
+        return;
+    }
+
+    let hdr1 = to_wide(&format!("{} ({:.1} FPS)", st.usb_status, st.measured_fps));
+    let hdr2 = to_wide(&st.hwinfo_status);
+    let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, hdr1.as_ptr());
+    let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, hdr2.as_ptr());
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, null());
+
+    let has_video = !st.config.video_path.trim().is_empty();
+    let has_rtsp = !st.config.rtsp_cameras.is_empty();
+    let nvr_lbl = st.config.nvr_label.trim();
+    let cam_hud_lbl = format!("Modo: Cámara Dahua P2P ({}) + HUD Sensores", nvr_lbl);
+    let cam_only_lbl = format!("Modo: Solo Cámara Dahua P2P ({})", nvr_lbl);
+    for (id, mode_key, label) in [
+        (ID_MODE_DASHBOARD, "dashboard", "Modo: Dashboard OLED Negro Puro"),
+        (ID_MODE_RTSP_HUD, "rtsp_hud", "Modo: Cámara RTSP / IP + HUD Sensores"),
+        (ID_MODE_RTSP, "rtsp", "Modo: Solo Cámara RTSP / IP"),
+        (ID_MODE_CAMERA_HUD, "camera_hud", cam_hud_lbl.as_str()),
+        (ID_MODE_CAMERA, "camera", cam_only_lbl.as_str()),
+        (ID_MODE_VIDEO_HUD, "video_hud", "Modo: Video Local + HUD Sensores"),
+        (ID_MODE_VIDEO, "video", "Modo: Solo Video Local"),
+    ] {
+        let mut flags = MF_STRING | if st.config.mode == mode_key { MF_CHECKED } else { 0 };
+        if (mode_key == "video" || mode_key == "video_hud") && !has_video {
+            flags |= MF_GRAYED;
+        }
+        if (mode_key == "rtsp" || mode_key == "rtsp_hud") && !has_rtsp {
+            flags |= MF_GRAYED;
+        }
+        let w = to_wide(label);
+        let _ = AppendMenuW(menu, flags, id, w.as_ptr());
+    }
+
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, null());
+
+    // Submenu 0: Interchangeable HUD Designs (HUD 4 Tactical Cockpit featured first!)
+    let hud_menu = CreatePopupMenu();
+    if !hud_menu.is_null() {
+        for (id, key, label) in [
+            (
+                ID_HUD_4,
+                "hud4",
+                "HUD 4: Visor Táctico Central - Video/Cámara (Recomendado)",
+            ),
+            (
+                ID_HUD_1,
+                "hud1",
+                "HUD 1: Industrial Naranja & Gráficas Radiales",
+            ),
+            (
+                ID_HUD_2,
+                "hud2",
+                "HUD 2: Técnico Blueprint (3 Columnas)",
+            ),
+            (
+                ID_HUD_3,
+                "hud3",
+                "HUD 3: Cyber Matrix Neón (Cyan / Magenta)",
+            ),
+            (
+                ID_HUD_5,
+                "hud5",
+                "HUD 5: Barra Inferior Compacta",
+            ),
+        ] {
+            let flags = MF_STRING | if st.config.hud_style == key { MF_CHECKED } else { 0 };
+            let w = to_wide(label);
+            let _ = AppendMenuW(hud_menu, flags, id, w.as_ptr());
+        }
+        let w_hud_root = to_wide("Diseño de HUD Intercambiable");
+        let _ = AppendMenuW(menu, MF_POPUP, hud_menu as usize, w_hud_root.as_ptr());
+    }
+
+    // Submenu 1: Custom RTSP / IP Cameras + Add from Clipboard / config.toml!
+    let rtsp_menu = CreatePopupMenu();
+    if !rtsp_menu.is_null() {
+        if st.config.rtsp_cameras.is_empty() {
+            let empty_lbl = to_wide("(Sin cámaras RTSP registradas)");
+            let _ = AppendMenuW(rtsp_menu, MF_STRING | MF_GRAYED, 0, empty_lbl.as_ptr());
+        } else {
+            for (idx, cam) in st.config.rtsp_cameras.iter().take(64).enumerate() {
+                let num = idx + 1;
+                let checked = (st.config.mode == "rtsp" || st.config.mode == "rtsp_hud")
+                    && st.config.active_rtsp_camera == num;
+                let flags = MF_STRING | if checked { MF_CHECKED } else { 0 };
+                let host_hint = ParsedCameraUrl::parse(&cam.url)
+                    .map(|p| p.short_label())
+                    .unwrap_or_default();
+                let lbl = if host_hint.is_empty() {
+                    to_wide(&format!("#{}: {}", num, cam.name))
+                } else {
+                    to_wide(&format!("#{}: {} ({})", num, cam.name, host_hint))
+                };
+                let _ = AppendMenuW(rtsp_menu, flags, ID_RTSP_CAM_BASE + num, lbl.as_ptr());
+            }
+        }
+        let _ = AppendMenuW(rtsp_menu, MF_SEPARATOR, 0, null());
+        let w_clip = to_wide("+ Agregar cámara RTSP desde el Portapapeles (Ctrl+C)");
+        let _ = AppendMenuW(rtsp_menu, MF_STRING, ID_ADD_RTSP_CLIPBOARD, w_clip.as_ptr());
+        let w_edit_rtsp = to_wide("+ Agregar / Editar lista de cámaras RTSP (config.toml)");
+        let _ = AppendMenuW(rtsp_menu, MF_STRING, ID_OPEN_CONFIG, w_edit_rtsp.as_ptr());
+        let _ = AppendMenuW(rtsp_menu, MF_SEPARATOR, 0, null());
+        let rsub_flags = MF_STRING | if st.config.rtsp_substream { MF_CHECKED } else { 0 };
+        let w_rsub = to_wide("Usar Sub-Stream ligero (por defecto: Main Stream HD)");
+        let _ = AppendMenuW(rtsp_menu, rsub_flags, ID_RTSP_SUBSTREAM, w_rsub.as_ptr());
+
+        let w_rtsp_root = to_wide("Cámaras RTSP / IP Personalizadas");
+        let _ = AppendMenuW(menu, MF_POPUP, rtsp_menu as usize, w_rtsp_root.as_ptr());
+    }
+
+    // Submenu 2: Dahua P2P / SmartPSS NVR Cameras
+    let cam_menu = CreatePopupMenu();
+    if !cam_menu.is_null() {
+        let w_cfg_p2p = to_wide("+ Configurar Serial / Usuario / Clave P2P (config.toml)");
+        let _ = AppendMenuW(cam_menu, MF_STRING, ID_OPEN_CONFIG, w_cfg_p2p.as_ptr());
+        let _ = AppendMenuW(cam_menu, MF_SEPARATOR, 0, null());
+        for cam in &st.cameras {
+            let checked = (st.config.mode == "camera" || st.config.mode == "camera_hud")
+                && st.config.camera_channel == cam.channel_num;
+            let flags = MF_STRING | if checked { MF_CHECKED } else { 0 };
+            let lbl = to_wide(&format!("CH{:02}: {}", cam.channel_num, cam.name));
+            let _ = AppendMenuW(cam_menu, flags, ID_CAM_BASE + cam.channel_num as usize, lbl.as_ptr());
+        }
+        let _ = AppendMenuW(cam_menu, MF_SEPARATOR, 0, null());
+        let sub_flags = MF_STRING | if st.config.camera_substream { MF_CHECKED } else { 0 };
+        let w_sub = to_wide("Usar Sub-Stream (Fluido para conexión remota)");
+        let _ = AppendMenuW(cam_menu, sub_flags, ID_CAM_SUBSTREAM, w_sub.as_ptr());
+
+        let w_cam_root = to_wide(&format!("Cámaras Dahua P2P / SmartPSS ({})", nvr_lbl));
+        let _ = AppendMenuW(menu, MF_POPUP, cam_menu as usize, w_cam_root.as_ptr());
+    }
+
+    // Submenu 2b: Camera Switching Hotkeys (Ctrl+Alt+Arrows) & Optional Carousel (Disabled by default)
+    let car_menu = CreatePopupMenu();
+    if !car_menu.is_null() {
+        let w_prev = to_wide("◄ Cámara Anterior Ahora  (Ctrl+Alt+Flecha Izq)");
+        let w_next = to_wide("► Cámara Siguiente Ahora (Ctrl+Alt+Flecha Der)");
+        let _ = AppendMenuW(car_menu, MF_STRING, ID_CAM_PREV, w_prev.as_ptr());
+        let _ = AppendMenuW(car_menu, MF_STRING, ID_CAM_NEXT, w_next.as_ptr());
+        let _ = AppendMenuW(car_menu, MF_SEPARATOR, 0, null());
+        for (id, sec, lbl) in [
+            (
+                ID_CAROUSEL_OFF,
+                0u32,
+                "Carrusel: Desactivado - Fijo en cámara actual (Recomendado)",
+            ),
+            (ID_CAROUSEL_15, 15, "Carrusel: Rotar cada 15 segundos"),
+            (ID_CAROUSEL_30, 30, "Carrusel: Rotar cada 30 segundos"),
+            (ID_CAROUSEL_60, 60, "Carrusel: Rotar cada 60 segundos"),
+        ] {
+            let flags = MF_STRING | if st.config.camera_carousel_sec == sec { MF_CHECKED } else { 0 };
+            let w = to_wide(lbl);
+            let _ = AppendMenuW(car_menu, flags, id, w.as_ptr());
+        }
+        let w_car_root = to_wide("Cambio de Cámara (Ctrl+Alt+◄/►) & Carrusel");
+        let _ = AppendMenuW(menu, MF_POPUP, car_menu as usize, w_car_root.as_ptr());
+    }
+
+    let w_pick = to_wide("Seleccionar archivo de video (.mp4 / .gif)...");
+    let _ = AppendMenuW(menu, MF_STRING, ID_PICK_VIDEO, w_pick.as_ptr());
+
+    // Submenu 3: Aspect Ratio for Cameras & Video
+    let asp_menu = CreatePopupMenu();
+    if !asp_menu.is_null() {
+        for (id, key, label) in [
+            (
+                ID_ASPECT_FIT,
+                "fit",
+                "Ajustar altura máxima + barras negras OLED (Proporcional)",
+            ),
+            (
+                ID_ASPECT_FILL,
+                "fill",
+                "Rellenar pantalla completa (Zoom con recorte)",
+            ),
+            (
+                ID_ASPECT_STRETCH,
+                "stretch",
+                "Estirar a todo el ancho (20:9 sin barras)",
+            ),
+        ] {
+            let flags = MF_STRING | if st.config.video_aspect == key { MF_CHECKED } else { 0 };
+            let w = to_wide(label);
+            let _ = AppendMenuW(asp_menu, flags, id, w.as_ptr());
+        }
+        let w_asp_root = to_wide("Relación de Aspecto (Cámaras / Video)");
+        let _ = AppendMenuW(menu, MF_POPUP, asp_menu as usize, w_asp_root.as_ptr());
+    }
+
+    let hole_flags = MF_STRING | if st.config.hide_camera_hole { MF_CHECKED } else { 0 };
+    let w_hole = to_wide("Ocultar punto físico izquierdo (Franja OLED #000000)");
+    let _ = AppendMenuW(menu, hole_flags, ID_TOGGLE_HOLE_MASK, w_hole.as_ptr());
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, null());
+
+    for (id, val, label) in [
+        (ID_FPS_15, 15, "Velocidad: 15 FPS (Recomendado 24/7 sin cortes)"),
+        (ID_FPS_20, 20, "Velocidad: 20 FPS"),
+        (ID_FPS_25, 25, "Velocidad: 25 FPS"),
+        (ID_FPS_30, 30, "Velocidad: 30 FPS"),
+        (ID_FPS_60, 60, "Velocidad: 60 FPS (Solo Dashboard)"),
+    ] {
+        let flags = MF_STRING | if st.config.fps == val { MF_CHECKED } else { 0 };
+        let w = to_wide(label);
+        let _ = AppendMenuW(menu, flags, id, w.as_ptr());
+    }
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, null());
+
+    for (id, val, label) in [
+        (ID_ROT_0, 0, "Rotación: 0° (Horizontal)"),
+        (ID_ROT_90, 90, "Rotación: 90° (Vertical)"),
+        (ID_ROT_180, 180, "Rotación: 180° (Invertido)"),
+        (ID_ROT_270, 270, "Rotación: 270° (Vertical Inv.)"),
+    ] {
+        let flags = MF_STRING | if st.config.rotation == val { MF_CHECKED } else { 0 };
+        let w = to_wide(label);
+        let _ = AppendMenuW(menu, flags, id, w.as_ptr());
+    }
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, null());
+
+    for (id, val, label) in [
+        (ID_BRI_100, 100, "Brillo OLED: 100%"),
+        (ID_BRI_80, 80, "Brillo OLED: 80%"),
+        (ID_BRI_60, 60, "Brillo OLED: 60%"),
+        (ID_BRI_40, 40, "Brillo OLED: 40%"),
+    ] {
+        let flags = MF_STRING | if st.config.brightness == val { MF_CHECKED } else { 0 };
+        let w = to_wide(label);
+        let _ = AppendMenuW(menu, flags, id, w.as_ptr());
+    }
+
+    let burn_flags = MF_STRING | if st.config.anti_burn_in { MF_CHECKED } else { 0 };
+    let w_burn = to_wide("Protección Anti Burn-In (±3px)");
+    let _ = AppendMenuW(menu, burn_flags, ID_TOGGLE_BURNIN, w_burn.as_ptr());
+
+    let sleep_flags = MF_STRING | if st.config.mirror_monitor_sleep { MF_CHECKED } else { 0 };
+    let w_sleep = to_wide("Apagar OLED con Protector / Apagado de Monitores");
+    let _ = AppendMenuW(menu, sleep_flags, ID_TOGGLE_MIRROR_SLEEP, w_sleep.as_ptr());
+
+    let auto_flags = MF_STRING | if is_windows_autostart_enabled() { MF_CHECKED } else { 0 };
+    let w_auto = to_wide("Iniciar automáticamente con Windows");
+    let _ = AppendMenuW(menu, auto_flags, ID_TOGGLE_AUTOSTART, w_auto.as_ptr());
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, null());
+
+    let w_cap = to_wide("Capturar imagen actual de pantalla (.png)");
+    let w_cfg = to_wide("Editar configuración / Cámaras RTSP (config.toml)");
+    let w_log = to_wide("Ver registro (en RAM, 0 desgaste SSD)");
+    let w_exit = to_wide("Salir");
+    let _ = AppendMenuW(menu, MF_STRING, ID_CAPTURE_OPEN, w_cap.as_ptr());
+    let _ = AppendMenuW(menu, MF_STRING, ID_OPEN_CONFIG, w_cfg.as_ptr());
+    let _ = AppendMenuW(menu, MF_STRING, ID_OPEN_LOG, w_log.as_ptr());
+    let _ = AppendMenuW(menu, MF_SEPARATOR, 0, null());
+    let _ = AppendMenuW(menu, MF_STRING, ID_EXIT, w_exit.as_ptr());
+
+    drop(st);
+
+    let mut pt = POINT::default();
+    let _ = GetCursorPos(&mut pt);
+    let _ = SetForegroundWindow(hwnd);
+    let _ = TrackPopupMenu(
+        menu,
+        TPM_BOTTOMALIGN | TPM_LEFTALIGN | TPM_RIGHTBUTTON,
+        pt.x,
+        pt.y,
+        0,
+        hwnd,
+        null(),
+    );
+    let _ = DestroyMenu(menu);
+}
+
+unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
+    if cmd == ID_EXIT {
+        if let Some(stop) = (*std::ptr::addr_of!(GLOBAL_STOP)).as_ref() {
+            stop.store(true, Ordering::SeqCst);
+        }
+        return;
+    }
+    if cmd == ID_OPEN_CONFIG {
+        open_file_in_shell(&AppConfig::config_path());
+        return;
+    }
+    if cmd == ID_OPEN_LOG {
+        let log_path = crate::flush_ram_log_to_file();
+        open_file_in_shell(&log_path);
+        return;
+    }
+    if cmd == ID_CAPTURE_OPEN {
+        crate::request_live_screenshot(true);
+        return;
+    }
+    if cmd == ID_CAPTURE_SILENT {
+        crate::request_live_screenshot(false);
+        return;
+    }
+    if cmd == ID_TOGGLE_AUTOSTART {
+        toggle_windows_autostart();
+        return;
+    }
+    if cmd == ID_ADD_RTSP_CLIPBOARD {
+        handle_add_rtsp_from_clipboard(hwnd);
+        return;
+    }
+    if cmd == ID_PICK_VIDEO {
+        if let Some(picked) = pick_video_dialog(hwnd) {
+            if let Some(state_arc) = (*std::ptr::addr_of!(GLOBAL_STATE)).as_ref() {
+                if let Ok(mut st) = state_arc.lock() {
+                    st.config.video_path = picked;
+                    st.config.mode = "video_hud".to_string();
+                    if st.config.fps > 30 {
+                        st.config.fps = 25;
+                    }
+                    st.config.save();
+                }
+            }
+        }
+        return;
+    }
+
+    let Some(state_arc) = (*std::ptr::addr_of!(GLOBAL_STATE)).as_ref() else {
+        return;
+    };
+    let Ok(mut st) = state_arc.lock() else {
+        return;
+    };
+
+    if cmd > ID_RTSP_CAM_BASE && cmd <= ID_RTSP_CAM_BASE + 64 {
+        let idx = cmd - ID_RTSP_CAM_BASE;
+        if idx >= 1 && idx <= st.config.rtsp_cameras.len() {
+            st.config.active_rtsp_camera = idx;
+            if st.config.mode != "rtsp" && st.config.mode != "rtsp_hud" {
+                st.config.mode = "rtsp_hud".to_string();
+            }
+            st.config.save();
+        }
+        return;
+    }
+
+    if cmd > ID_CAM_BASE && cmd <= ID_CAM_BASE + 32 {
+        st.config.camera_channel = (cmd - ID_CAM_BASE) as u32;
+        if st.config.mode != "camera" && st.config.mode != "camera_hud" {
+            st.config.mode = "camera_hud".to_string();
+        }
+        st.config.save();
+        return;
+    }
+
+    match cmd {
+        ID_MODE_DASHBOARD => st.config.mode = "dashboard".to_string(),
+        ID_MODE_RTSP_HUD => st.config.mode = "rtsp_hud".to_string(),
+        ID_MODE_RTSP => st.config.mode = "rtsp".to_string(),
+        ID_MODE_CAMERA_HUD => st.config.mode = "camera_hud".to_string(),
+        ID_MODE_CAMERA => st.config.mode = "camera".to_string(),
+        ID_MODE_VIDEO_HUD => st.config.mode = "video_hud".to_string(),
+        ID_MODE_VIDEO => st.config.mode = "video".to_string(),
+        ID_CAM_SUBSTREAM => st.config.camera_substream = !st.config.camera_substream,
+        ID_RTSP_SUBSTREAM => st.config.rtsp_substream = !st.config.rtsp_substream,
+        ID_ASPECT_FIT => st.config.video_aspect = "fit".to_string(),
+        ID_ASPECT_FILL => st.config.video_aspect = "fill".to_string(),
+        ID_ASPECT_STRETCH => st.config.video_aspect = "stretch".to_string(),
+        ID_HUD_1 | ID_HUD_2 | ID_HUD_3 | ID_HUD_4 | ID_HUD_5 => {
+            st.config.hud_style = match cmd {
+                ID_HUD_1 => "hud1",
+                ID_HUD_2 => "hud2",
+                ID_HUD_3 => "hud3",
+                ID_HUD_5 => "hud5",
+                _ => "hud4",
+            }
+            .to_string();
+            // Ensure HUD overlay is visible if user was on a raw video/camera-only mode
+            match st.config.mode.as_str() {
+                "camera" => st.config.mode = "camera_hud".to_string(),
+                "rtsp" => st.config.mode = "rtsp_hud".to_string(),
+                "video" => st.config.mode = "video_hud".to_string(),
+                _ => {}
+            }
+        }
+        ID_TOGGLE_HOLE_MASK => st.config.hide_camera_hole = !st.config.hide_camera_hole,
+        ID_CAROUSEL_OFF => st.config.camera_carousel_sec = 0,
+        ID_CAROUSEL_15 => st.config.camera_carousel_sec = 15,
+        ID_CAROUSEL_30 => st.config.camera_carousel_sec = 30,
+        ID_CAROUSEL_60 => st.config.camera_carousel_sec = 60,
+        ID_CAM_PREV => {
+            let cams = st.cameras.clone();
+            let _ = cycle_camera_step(&mut st.config, &cams, -1);
+        }
+        ID_CAM_NEXT => {
+            let cams = st.cameras.clone();
+            let _ = cycle_camera_step(&mut st.config, &cams, 1);
+        }
+        ID_FPS_15 => st.config.fps = 15,
+        ID_FPS_20 => st.config.fps = 20,
+        ID_FPS_25 => st.config.fps = 25,
+        ID_FPS_30 => st.config.fps = 30,
+        ID_FPS_60 => st.config.fps = 60,
+        ID_ROT_0 => st.config.rotation = 0,
+        ID_ROT_90 => st.config.rotation = 90,
+        ID_ROT_180 => st.config.rotation = 180,
+        ID_ROT_270 => st.config.rotation = 270,
+        ID_BRI_100 => st.config.brightness = 100,
+        ID_BRI_80 => st.config.brightness = 80,
+        ID_BRI_60 => st.config.brightness = 60,
+        ID_BRI_40 => st.config.brightness = 40,
+        ID_TOGGLE_BURNIN => st.config.anti_burn_in = !st.config.anti_burn_in,
+        ID_TOGGLE_MIRROR_SLEEP => st.config.mirror_monitor_sleep = !st.config.mirror_monitor_sleep,
+        _ => return,
+    }
+    st.config.save();
+}
+
+unsafe fn handle_add_rtsp_from_clipboard(hwnd: HWND) {
+    let clip_opt = read_clipboard_text(hwnd);
+    let parsed_opt = clip_opt
+        .as_deref()
+        .and_then(|raw| ParsedCameraUrl::parse(raw).filter(|p| p.is_supported_camera_scheme()).map(|p| (raw.trim().to_string(), p)));
+
+    let Some((raw_url, parsed)) = parsed_opt else {
+        let title = to_wide("Agregar Cámara RTSP - Thermalright OLED");
+        let body = to_wide(
+            "No se detectó un enlace rtsp:// válido en el portapapeles.\n\n\
+             Cómo agregar una cámara rápidamente:\n\
+             1. Copia cualquier URL RTSP al portapapeles (Ctrl+C), por ejemplo:\n\
+                rtsp://admin:clave@ip:554/Streaming/Channels/101\n\
+             2. Haz clic derecho en el ícono -> Cámaras RTSP / IP -> '+ Agregar cámara RTSP desde el Portapapeles'.\n\n\
+             También puedes agregar o renombrar varias cámaras editando [[rtsp_cameras]] en config.toml.",
+        );
+        let _ = MessageBoxW(hwnd, body.as_ptr(), title.as_ptr(), MB_OK | MB_ICONWARNING);
+        return;
+    };
+
+    let Some(state_arc) = (*std::ptr::addr_of!(GLOBAL_STATE)).as_ref() else {
+        return;
+    };
+
+    let (cam_name, redacted) = {
+        let Ok(mut st) = state_arc.lock() else {
+            return;
+        };
+        if let Some(existing_idx) = st
+            .config
+            .rtsp_cameras
+            .iter()
+            .position(|c| c.url.trim().eq_ignore_ascii_case(&raw_url))
+        {
+            st.config.active_rtsp_camera = existing_idx + 1;
+            st.config.mode = "rtsp_hud".to_string();
+            let nm = st.config.rtsp_cameras[existing_idx].name.clone();
+            st.config.save();
+            (nm, parsed.redacted_display())
+        } else {
+            let next_num = st.config.rtsp_cameras.len() + 1;
+            let auto_name = format!("Cámara {} ({})", next_num, parsed.host);
+            st.config.rtsp_cameras.push(CustomCamera {
+                name: auto_name.clone(),
+                url: raw_url,
+            });
+            st.config.active_rtsp_camera = next_num;
+            st.config.mode = "rtsp_hud".to_string();
+            if st.config.fps > 30 {
+                st.config.fps = 25;
+            }
+            st.config.save();
+            (auto_name, parsed.redacted_display())
+        }
+    };
+
+    let title = to_wide("Cámara RTSP Activada - Thermalright OLED");
+    let body = to_wide(&format!(
+        "Cámara lista y transmitiendo a la pantalla OLED:\n\n\
+         Nombre: {}\n\
+         URL: {}\n\n\
+         (Si deseas cambiarle el nombre, abre config.toml desde el menú.)",
+        cam_name, redacted
+    ));
+    let _ = MessageBoxW(hwnd, body.as_ptr(), title.as_ptr(), MB_OK | MB_ICONINFORMATION);
+}
+
+unsafe fn pick_video_dialog(hwnd: HWND) -> Option<String> {
+    let filter_raw = "Videos (*.mp4;*.webm;*.mkv;*.gif;*.avi;*.mov)\0*.mp4;*.webm;*.mkv;*.gif;*.avi;*.mov\0Todos (*.*)\0*.*\0\0";
+    let filter: Vec<u16> = filter_raw.encode_utf16().collect();
+    let title = to_wide("Seleccionar video para pantalla Thermalright OLED");
+    let mut file_buf = vec![0u16; 1024];
+
+    let mut ofn: OPENFILENAMEW = std::mem::zeroed();
+    ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+    ofn.hwndOwner = hwnd;
+    ofn.lpstrFilter = filter.as_ptr();
+    ofn.lpstrFile = file_buf.as_mut_ptr();
+    ofn.nMaxFile = file_buf.len() as u32;
+    ofn.lpstrTitle = title.as_ptr();
+    ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+    if GetOpenFileNameW(&mut ofn) != 0 {
+        let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        Some(String::from_utf16_lossy(&file_buf[..len]))
+    } else {
+        None
+    }
+}
+
+pub unsafe fn open_file_in_shell(path: &std::path::Path) {
+    let op = to_wide("open");
+    let file = to_wide(&path.to_string_lossy());
+    let _ = ShellExecuteW(null_mut(), op.as_ptr(), file.as_ptr(), null(), null(), SW_SHOWNORMAL);
+}
+
+const RUN_SUBKEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
+const RUN_VAL_NAME: &str = "ThermalrightHwInfoOled";
+
+unsafe fn is_windows_autostart_enabled() -> bool {
+    let sub = to_wide(RUN_SUBKEY);
+    let mut h_key: HKEY = null_mut();
+    if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_READ, &mut h_key) != 0 || h_key.is_null() {
+        return false;
+    }
+    let val_name = to_wide(RUN_VAL_NAME);
+    let mut vtype: u32 = 0;
+    let mut len: u32 = 0;
+    let exists = RegQueryValueExW(h_key, val_name.as_ptr(), null(), &mut vtype, null_mut(), &mut len) == 0 && len > 2;
+    let _ = RegCloseKey(h_key);
+    exists
+}
+
+unsafe fn toggle_windows_autostart() {
+    let currently_on = is_windows_autostart_enabled();
+    let sub = to_wide(RUN_SUBKEY);
+    let mut h_key: HKEY = null_mut();
+    if RegOpenKeyExW(HKEY_CURRENT_USER, sub.as_ptr(), 0, KEY_READ | KEY_SET_VALUE, &mut h_key) != 0 || h_key.is_null() {
+        return;
+    }
+    let val_name = to_wide(RUN_VAL_NAME);
+    if currently_on {
+        let _ = RegDeleteValueW(h_key, val_name.as_ptr());
+    } else if let Ok(exe) = std::env::current_exe() {
+        let cmd_str = format!("\"{}\"", exe.to_string_lossy());
+        let wide = to_wide(&cmd_str);
+        let byte_len = (wide.len() * 2) as u32;
+        let _ = RegSetValueExW(
+            h_key,
+            val_name.as_ptr(),
+            0,
+            REG_SZ,
+            wide.as_ptr() as *const u8,
+            byte_len,
+        );
+    }
+    let _ = RegCloseKey(h_key);
+}
+
+#[derive(Clone, PartialEq, Eq)]
+enum CamEntry {
+    SmartPss(u32),
+    CustomRtsp(usize), // 1-based index
+}
+
+fn is_configured_smartpss_channel(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some(rest) = trimmed.strip_prefix("Channel") {
+        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Steps to the next (`+1`) or previous (`-1`) camera across all configured P2P NVR channels
+/// and custom `[[rtsp_cameras]]` entries, keeping HUD visibility intact.
+pub fn cycle_camera_step(cfg: &mut AppConfig, cameras: &[CameraChannel], step: i32) -> bool {
+    let mut playlist: Vec<CamEntry> = Vec::new();
+
+    if !cfg.nvr_serial.trim().is_empty()
+        && !cfg.nvr_user.trim().is_empty()
+        && !cfg.nvr_password.trim().is_empty()
+    {
+        for cam in cameras {
+            if is_configured_smartpss_channel(&cam.name) || cam.channel_num == cfg.camera_channel {
+                playlist.push(CamEntry::SmartPss(cam.channel_num));
+            }
+        }
+    }
+    for idx in 1..=cfg.rtsp_cameras.len() {
+        playlist.push(CamEntry::CustomRtsp(idx));
+    }
+
+    if playlist.is_empty() {
+        return false;
+    }
+
+    let keep_hud = !matches!(cfg.mode.as_str(), "camera" | "rtsp" | "video");
+    let current = if cfg.mode == "rtsp" || cfg.mode == "rtsp_hud" {
+        Some(CamEntry::CustomRtsp(cfg.active_rtsp_camera.max(1)))
+    } else if cfg.mode == "camera" || cfg.mode == "camera_hud" {
+        Some(CamEntry::SmartPss(cfg.camera_channel))
+    } else {
+        None
+    };
+
+    let next_idx = match current.and_then(|cur| playlist.iter().position(|x| *x == cur)) {
+        Some(pos) => (pos as isize + step as isize).rem_euclid(playlist.len() as isize) as usize,
+        None => 0,
+    };
+
+    match playlist[next_idx] {
+        CamEntry::SmartPss(ch) => {
+            cfg.camera_channel = ch;
+            cfg.mode = if keep_hud { "camera_hud" } else { "camera" }.to_string();
+        }
+        CamEntry::CustomRtsp(idx) => {
+            cfg.active_rtsp_camera = idx;
+            cfg.mode = if keep_hud { "rtsp_hud" } else { "rtsp" }.to_string();
+        }
+    }
+    true
+}
+
+unsafe fn step_camera_from_global(step: i32) {
+    let Some(state_arc) = (*std::ptr::addr_of!(GLOBAL_STATE)).as_ref() else {
+        return;
+    };
+    if let Ok(mut st) = state_arc.lock() {
+        let cams = st.cameras.clone();
+        if cycle_camera_step(&mut st.config, &cams, step) {
+            st.config.save();
+            crate::notify_immediate_camera_switch();
+        }
+    }
+}
+
+/// Returns `true` when the Thermalright OLED should automatically mirror Windows monitor blanking:
+/// either Windows turned off the monitors (`GUID_CONSOLE_DISPLAY_STATE == 0`) OR the Windows
+/// screensaver (`scrnsave.scr` / black screensaver) is currently active!
+pub fn should_blank_oled_for_monitor_state(mirror_enabled: bool) -> bool {
+    if !mirror_enabled {
+        return false;
+    }
+    if CONSOLE_DISPLAY_OFF.load(Ordering::Relaxed) {
+        return true;
+    }
+    unsafe {
+        let mut ss_running: BOOL = 0;
+        if SystemParametersInfoW(
+            SPI_GETSCREENSAVERRUNNING,
+            0,
+            &mut ss_running as *mut BOOL as *mut std::ffi::c_void,
+            0,
+        ) != 0
+            && ss_running != 0
+        {
+            return true;
+        }
+
+        let fg = GetForegroundWindow();
+        if !fg.is_null() {
+            let mut cls_buf = [0u16; 64];
+            let n = GetClassNameW(fg, cls_buf.as_mut_ptr(), cls_buf.len() as i32);
+            if n > 0 {
+                let cls = String::from_utf16_lossy(&cls_buf[..n as usize]);
+                if cls == "WindowsScreenSaverClass" {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}

@@ -1,0 +1,15 @@
+# Compilación, toolchain local y paquetes generados
+/.cargo/
+/target/
+/release-github/
+*.exe
+*.pdb
+
+# Configuración local privada del usuario (NUNCA subir credenciales reales)
+/config.toml
+
+# Logs, volcados y capturas locales
+*.log
+/hwinfo-sensors-dump.txt
+/captura_pantalla_thermalright.png
+*.bat
