@@ -53,14 +53,24 @@ impl DahuaP2pTunnel {
         silence_dh_fwd_disk_log(&exe);
 
         // Single P2P session (-mt 1) preserves Dahua DVRIP SessionID affinity across multiple concurrent
-        // realms (1 persistent CLIENT_LoginEx2 realm + N concurrent CLIENT_RealPlayEx Sub-Stream realms),
-        // delivering ~1.1s native SmartPSS switching AND simultaneous multi-camera preloading!
+        // realms, with a fast 6s PTCP heartbeat (-hb 6s) to detect upstream cloud relay drops quickly.
         let port_spec = format!(
             "{},{}:37777,554",
             LOCAL_P2P_SDK_PORT, LOCAL_P2P_RTSP_PORT
         );
         let child = Command::new(&exe)
-            .args([serial, "-y", "-p", &port_spec, "-mt", "1", "--app", "smartpss"])
+            .args([
+                serial,
+                "-y",
+                "-hb",
+                "6s",
+                "-p",
+                &port_spec,
+                "-mt",
+                "1",
+                "--app",
+                "smartpss",
+            ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())

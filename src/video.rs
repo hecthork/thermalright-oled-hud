@@ -1,5 +1,7 @@
 use crate::config::AspectMode;
-use crate::dahua_sdk::{is_dahua_sdk_available, DahuaSdkSession, FrameSink};
+use crate::dahua_sdk::{
+    is_dahua_sdk_available, notify_local_p2p_midstream_stall, DahuaSdkSession, FrameSink,
+};
 use crate::p2p::{url_encode_userinfo, LOCAL_P2P_RTSP_PORT, LOCAL_P2P_SDK_PORT};
 use crate::win32::{CloseHandle, OpenProcess, TerminateProcess, PROCESS_TERMINATE};
 use std::collections::HashMap;
@@ -489,6 +491,10 @@ impl VideoStream {
                             && parsed.host == "127.0.0.1"
                             && parsed.port == LOCAL_P2P_SDK_PORT
                         {
+                            // Clear transient 18777 timeout message while 18554 RTSP fallback connects!
+                            if let Ok(mut g) = err_bg.lock() {
+                                *g = None;
+                            }
                             let mut rtsp_parsed = parsed;
                             rtsp_parsed.scheme = "rtsp".to_string();
                             rtsp_parsed.port = LOCAL_P2P_RTSP_PORT;
@@ -625,7 +631,7 @@ impl VideoStream {
         self.last_error.lock().ok().and_then(|g| g.clone())
     }
 
-    /// True if decoder exited or no frame has arrived for > 12 seconds (triggers automatic reconnect).
+    /// True if decoder exited or an already-streaming feed went silent > 10s (gives initial handshakes 18s grace so fallbacks never get cut off!).
     pub fn is_stalled(&self) -> bool {
         let (last_rx, has_any) = self
             .slot
@@ -633,9 +639,14 @@ impl VideoStream {
             .lock()
             .map(|g| (g.last_recv, g.seq > 0))
             .unwrap_or((self.started_at, false));
-        (!self.alive.load(Ordering::Relaxed)
-            && (!has_any || last_rx.elapsed() > Duration::from_millis(1200)))
-            || last_rx.elapsed() > Duration::from_secs(12)
+        let worker_alive = self.alive.load(Ordering::Relaxed);
+        if !worker_alive {
+            !has_any || last_rx.elapsed() > Duration::from_millis(1200)
+        } else if has_any {
+            last_rx.elapsed() > Duration::from_secs(10)
+        } else {
+            self.started_at.elapsed() > Duration::from_secs(18)
+        }
     }
 
     pub fn next_frame(&mut self, timeout: Duration) -> Option<&[u8]> {
@@ -740,12 +751,15 @@ fn run_dahua_worker(
                 let stalled = slot
                     .0
                     .lock()
-                    .map(|g| g.last_recv.elapsed() > Duration::from_secs(10))
+                    .map(|g| g.last_recv.elapsed() > Duration::from_millis(6500))
                     .unwrap_or(false);
                 if stalled {
+                    if parsed.host == "127.0.0.1" && parsed.port == LOCAL_P2P_SDK_PORT {
+                        notify_local_p2p_midstream_stall();
+                    }
                     if let Ok(mut g) = err_bg.lock() {
                         *g = Some(format!(
-                            "Stream Dahua sin cuadros en {}:{} CH{}",
+                            "Reconectando flujo {}:{} CH{}...",
                             parsed.host, parsed.port, parsed.channel_1based
                         ));
                     }

@@ -13,7 +13,10 @@ mod video;
 mod win32;
 
 use config::{AppConfig, AspectMode, CameraId, HudStyle};
-use dahua_sdk::{invalidate_host_logins, is_dahua_sdk_available, logout_all_pooled_sessions};
+use dahua_sdk::{
+    invalidate_host_logins, is_dahua_sdk_available, logout_all_pooled_sessions,
+    take_p2p_tunnel_heal_needed,
+};
 use hwinfo::HwInfoReader;
 use p2p::{load_smartpss_cameras, CameraChannel, DahuaP2pTunnel, LOCAL_P2P_SDK_PORT};
 use render::OledRenderer;
@@ -220,6 +223,9 @@ fn run_daemon() {
     let mut preload_sync_timer = Instant::now() - Duration::from_secs(5);
     let mut last_stream_attempt = Instant::now() - Duration::from_secs(10);
     let mut switch_stopwatch: Option<(CameraId, String, Instant)> = None;
+    // Preserves the last valid RGBA camera frame across transient P2P relay reconnects so the OLED
+    // NEVER drops to a black error screen while silently re-establishing the same camera stream!
+    let mut retained_camera_frame: Option<(CameraId, u32, u32, Vec<u8>, Instant)> = None;
 
     thread::sleep(Duration::from_millis(120));
     let mut snapshot = hwinfo.read(false);
@@ -344,7 +350,16 @@ fn run_daemon() {
                     last_usb_keepalive = Instant::now() - Duration::from_secs(5);
                     log_line("Monitor / Protector de pantalla activo -> Apagando píxeles OLED (#000000).");
                 } else {
+                    let slept_for = blank_since.map(|t| t.elapsed()).unwrap_or_default();
                     blank_since = None;
+                    // If dh-fwd sat completely idle (> 45s) while monitors were off with no active stream,
+                    // recycle it immediately on wake so we never hit an expired 30s cloud relay agent!
+                    if slept_for >= Duration::from_secs(45) && video_stream.is_none() {
+                        preload_pool.clear();
+                        p2p_tunnel = None;
+                        invalidate_host_logins("127.0.0.1", LOCAL_P2P_SDK_PORT);
+                        last_tunnel_attempt = Instant::now() - Duration::from_secs(10);
+                    }
                     sensor_seq = sensor_seq.wrapping_add(1);
                     last_stream_attempt = Instant::now() - Duration::from_secs(10);
                     log_line("Monitor reactivado -> Restaurando pantalla OLED al instante.");
@@ -445,8 +460,19 @@ fn run_daemon() {
             .map(|c| c.name.as_str())
             .unwrap_or("RTSP");
 
-        // Keep Dahua P2P tunnel persistently alive whenever NVR credentials exist, regardless of current HUD/camera mode!
+        // Keep Dahua P2P tunnel persistently alive whenever NVR credentials exist, AND auto-heal (`dh-fwd.exe` restart)
+        // automatically if the upstream Dahua cloud relay agent timed out twice consecutively!
         if cfg.has_p2p_credentials() {
+            let need_relay_heal = take_p2p_tunnel_heal_needed();
+            if need_relay_heal {
+                log_line("Auto-curación P2P: el relay en la nube dejó de responder -> reciclando dh-fwd.exe automáticamente...");
+                video_stream = None;
+                preload_pool.clear();
+                p2p_tunnel = None;
+                invalidate_host_logins("127.0.0.1", LOCAL_P2P_SDK_PORT);
+                last_tunnel_attempt = Instant::now() - Duration::from_secs(10);
+                last_stream_attempt = Instant::now() - Duration::from_secs(10);
+            }
             let tunnel_dead = match p2p_tunnel.as_mut() {
                 Some(t) => t.serial != cfg.nvr_serial.trim() || !t.is_alive(),
                 None => true,
@@ -493,6 +519,13 @@ fn run_daemon() {
         // Demote previous active camera back to Sub-Stream preload pool if user checked it for preload (0 ms reuse!),
         // or drop it asynchronously (< 0.05 ms, 0 bandwidth) if unchecked!
         if active_cam_id != desired_cam_id {
+            // Clear retained freeze-frame ONLY when the user intentionally switches to a different camera/mode!
+            if retained_camera_frame
+                .as_ref()
+                .map_or(false, |(rid, _, _, _, _)| Some(rid) != desired_cam_id.as_ref())
+            {
+                retained_camera_frame = None;
+            }
             if let Some(prev_id) = active_cam_id.take() {
                 if let Some(mut prev_vs) = video_stream.take() {
                     if cfg.is_camera_preloaded(&prev_id)
@@ -603,9 +636,11 @@ fn run_daemon() {
 
                 let stream_err = video_stream.as_ref().and_then(|v| v.last_error());
                 if let Some(err_txt) = stream_err {
+                    let is_real_auth_err = err_txt.starts_with("Credenciales")
+                        || err_txt.starts_with("Cuenta bloqueada");
                     status_banner = Some((
-                        format!("ERROR CÁMARA {}: {}", cam_label.to_uppercase(), err_txt),
-                        true,
+                        format!("{}: {}", cam_label.to_uppercase(), err_txt),
+                        is_real_auth_err,
                     ));
                 } else {
                     status_banner = Some((
@@ -668,8 +703,22 @@ fn run_daemon() {
             video_stream = None;
         }
 
-        // Maintain background Sub-Stream preload pool exclusively for cameras checked by the user!
-        if preload_sync_timer.elapsed() >= Duration::from_millis(900) {
+        // Maintain background Sub-Stream preload pool exclusively for cameras checked by the user,
+        // waiting until the active camera already has a live frame so background preloads NEVER compete
+        // with the foreground camera during initial boot, wake-from-sleep, or P2P relay recovery!
+        let active_cam_ready_for_bg_preload = match desired_cam_id.as_ref() {
+            None => true,
+            Some(dcid) => {
+                video_stream
+                    .as_mut()
+                    .and_then(|vs| vs.poll_latest_frame())
+                    .is_some()
+                    || retained_camera_frame
+                        .as_ref()
+                        .map_or(false, |(rid, _, _, _, t)| rid == dcid && t.elapsed() < Duration::from_secs(5))
+            }
+        };
+        if active_cam_ready_for_bg_preload && preload_sync_timer.elapsed() >= Duration::from_millis(900) {
             preload_sync_timer = Instant::now();
             sync_preload_pool(
                 &cfg,
@@ -693,8 +742,59 @@ fn run_daemon() {
         let force_keepalive = last_usb_keepalive.elapsed() >= Duration::from_millis(900);
 
         let packet_opt = if is_any_stream_mode {
-            if let Some(vs) = video_stream.as_mut() {
+            let live_frame_opt: Option<(&[u8], u64)> = if let Some(vs) = video_stream.as_mut() {
                 if let Some((v_rgba, v_seq)) = vs.poll_latest_frame() {
+                    if let Some(ref cid) = active_cam_id {
+                        let should_refresh_cache = match retained_camera_frame.as_ref() {
+                            Some((rid, rw, rh, _, t)) => {
+                                rid != cid
+                                    || *rw != canvas_w
+                                    || *rh != canvas_h
+                                    || t.elapsed() >= Duration::from_millis(900)
+                            }
+                            None => true,
+                        };
+                        if should_refresh_cache {
+                            retained_camera_frame = Some((
+                                cid.clone(),
+                                canvas_w,
+                                canvas_h,
+                                v_rgba.to_vec(),
+                                Instant::now(),
+                            ));
+                        } else if let Some((_, _, _, _, ref mut ts)) = retained_camera_frame {
+                            *ts = Instant::now();
+                        }
+                    }
+                    Some((v_rgba, v_seq))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            // Fallback to retained freeze-frame (up to 35s) during silent background P2P reconnects on the SAME camera!
+            let effective_frame: Option<(&[u8], u64)> = if live_frame_opt.is_some() {
+                live_frame_opt
+            } else if let (Some(ref want_cid), Some((ref rid, rw, rh, ref buf, ts))) =
+                (&desired_cam_id, &retained_camera_frame)
+            {
+                if want_cid == rid
+                    && *rw == canvas_w
+                    && *rh == canvas_h
+                    && ts.elapsed() < Duration::from_secs(35)
+                {
+                    Some((buf.as_slice(), u64::MAX - 1))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+            if let Some((v_rgba, v_seq)) = effective_frame {
+                if v_seq != u64::MAX - 1 {
                     if let Some((ref sw_id, ref sw_lbl, sw_t0)) = switch_stopwatch {
                         if active_cam_id.as_ref() == Some(sw_id) {
                             log_line(&format!(
@@ -705,87 +805,85 @@ fn run_daemon() {
                             switch_stopwatch = None;
                         }
                     }
-                    got_live_video = true;
-                    cur_video_seq = v_seq;
-                    let cur_state = (v_seq, sensor_seq, cfg.mode.clone(), cfg.hud_style.clone());
-                    if cap_mode_pending == 0 && !force_keepalive && last_sent_state.as_ref() == Some(&cur_state) {
-                        None
-                    } else {
-                        let pkt = if !show_hud {
-                            if cap_mode_pending != 0 {
-                                raw_video_frame_for_capture = Some(v_rgba.to_vec());
-                            }
-                            ThermalrightUsb::encode_rgba_packet(
-                                v_rgba,
-                                canvas_w,
-                                canvas_h,
-                                wire_w,
-                                wire_h,
-                                pm,
-                                sub,
-                                cfg.rotation,
-                                adaptive_video_q,
-                                cfg.brightness,
-                                true,
-                                &mut rgb_scratch,
-                                &mut jpeg_scratch,
-                            )
-                        } else {
-                            let badge = if is_rtsp_mode {
-                                Some(format!("LIVE // {}", rtsp_cam_name.to_uppercase()))
-                            } else if is_cam_mode {
-                                Some(format!(
-                                    "{} // CH{:02}: {}",
-                                    cfg.nvr_label.trim().to_uppercase(),
-                                    cfg.camera_channel,
-                                    smartpss_cam_name.to_uppercase()
-                                ))
-                            } else {
-                                None
-                            };
-                            let pm_hud = renderer.render_video_hud_cached(
-                                v_rgba,
-                                &snapshot,
-                                canvas_w,
-                                canvas_h,
-                                cfg.hide_camera_hole,
-                                badge.as_deref(),
-                                cfg.hud_style_enum(),
-                                sensor_seq,
-                            );
-                            ThermalrightUsb::encode_rgba_packet(
-                                pm_hud.data(),
-                                canvas_w,
-                                canvas_h,
-                                wire_w,
-                                wire_h,
-                                pm,
-                                sub,
-                                cfg.rotation,
-                                adaptive_video_q,
-                                cfg.brightness,
-                                true,
-                                &mut rgb_scratch,
-                                &mut jpeg_scratch,
-                            )
-                        };
-
-                        if let Some(ref p) = pkt {
-                            let payload_len = p.len().saturating_sub(64);
-                            let max_q = cfg.jpeg_quality.min(62);
-                            // Target 50..68 KB per video/camera frame so SSCRM-V3 SRAM never hits its ~93 KB watchdog reboot
-                            if payload_len > 68_000 {
-                                adaptive_video_q = adaptive_video_q.saturating_sub(3).max(30);
-                            } else if payload_len < 50_000 && adaptive_video_q < max_q {
-                                adaptive_video_q = (adaptive_video_q + 2).min(max_q);
-                            }
-                            last_sent_state = Some(cur_state);
-                            last_usb_keepalive = Instant::now();
-                        }
-                        pkt
-                    }
-                } else {
+                }
+                got_live_video = true;
+                cur_video_seq = v_seq;
+                let cur_state = (v_seq, sensor_seq, cfg.mode.clone(), cfg.hud_style.clone());
+                if cap_mode_pending == 0 && !force_keepalive && last_sent_state.as_ref() == Some(&cur_state) {
                     None
+                } else {
+                    let pkt = if !show_hud {
+                        if cap_mode_pending != 0 {
+                            raw_video_frame_for_capture = Some(v_rgba.to_vec());
+                        }
+                        ThermalrightUsb::encode_rgba_packet(
+                            v_rgba,
+                            canvas_w,
+                            canvas_h,
+                            wire_w,
+                            wire_h,
+                            pm,
+                            sub,
+                            cfg.rotation,
+                            adaptive_video_q,
+                            cfg.brightness,
+                            true,
+                            &mut rgb_scratch,
+                            &mut jpeg_scratch,
+                        )
+                    } else {
+                        let badge = if is_rtsp_mode {
+                            Some(format!("LIVE // {}", rtsp_cam_name.to_uppercase()))
+                        } else if is_cam_mode {
+                            Some(format!(
+                                "{} // CH{:02}: {}",
+                                cfg.nvr_label.trim().to_uppercase(),
+                                cfg.camera_channel,
+                                smartpss_cam_name.to_uppercase()
+                            ))
+                        } else {
+                            None
+                        };
+                        let pm_hud = renderer.render_video_hud_cached(
+                            v_rgba,
+                            &snapshot,
+                            canvas_w,
+                            canvas_h,
+                            cfg.hide_camera_hole,
+                            badge.as_deref(),
+                            cfg.hud_style_enum(),
+                            sensor_seq,
+                        );
+                        ThermalrightUsb::encode_rgba_packet(
+                            pm_hud.data(),
+                            canvas_w,
+                            canvas_h,
+                            wire_w,
+                            wire_h,
+                            pm,
+                            sub,
+                            cfg.rotation,
+                            adaptive_video_q,
+                            cfg.brightness,
+                            true,
+                            &mut rgb_scratch,
+                            &mut jpeg_scratch,
+                        )
+                    };
+
+                    if let Some(ref p) = pkt {
+                        let payload_len = p.len().saturating_sub(64);
+                        let max_q = cfg.jpeg_quality.min(62);
+                        // Target 50..68 KB per video/camera frame so SSCRM-V3 SRAM never hits its ~93 KB watchdog reboot
+                        if payload_len > 68_000 {
+                            adaptive_video_q = adaptive_video_q.saturating_sub(3).max(30);
+                        } else if payload_len < 50_000 && adaptive_video_q < max_q {
+                            adaptive_video_q = (adaptive_video_q + 2).min(max_q);
+                        }
+                        last_sent_state = Some(cur_state);
+                        last_usb_keepalive = Instant::now();
+                    }
+                    pkt
                 }
             } else {
                 None

@@ -1,14 +1,35 @@
 #![allow(non_snake_case)]
 
 use crate::config::AspectMode;
+use crate::p2p::LOCAL_P2P_SDK_PORT;
 use crate::win32::*;
 use std::collections::HashMap;
 use std::ffi::{c_void, CString};
 use std::path::Path;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+
+static P2P_CONSECUTIVE_TIMEOUTS: AtomicU32 = AtomicU32::new(0);
+
+/// Returns `true` (and resets counter) when the local P2P tunnel port `127.0.0.1:18777` has timed out
+/// at least twice consecutively, signaling `main.rs` to recycle `dh-fwd.exe` and grab a fresh cloud relay!
+pub fn take_p2p_tunnel_heal_needed() -> bool {
+    if P2P_CONSECUTIVE_TIMEOUTS.load(Ordering::Relaxed) >= 2 {
+        P2P_CONSECUTIVE_TIMEOUTS.store(0, Ordering::SeqCst);
+        true
+    } else {
+        false
+    }
+}
+
+/// Called when an active `127.0.0.1:18777` stream stops receiving packets mid-play so stale
+/// pooled login handles are discarded immediately and P2P auto-heal triggers twice as fast.
+pub fn notify_local_p2p_midstream_stall() {
+    P2P_CONSECUTIVE_TIMEOUTS.fetch_add(1, Ordering::SeqCst);
+    invalidate_host_logins("127.0.0.1", LOCAL_P2P_SDK_PORT);
+}
 
 const SMARTPSS_DIR: &str = "C:\\Program Files\\Smart Professional Surveillance System\\SmartPSS";
 
@@ -139,7 +160,8 @@ fn dahua_fns() -> Result<&'static DahuaFns, String> {
 
         let _ = (fns.client_init)(std::ptr::null(), 0);
         if let Some(set_t) = fns.client_set_connect_time {
-            set_t(3800, 2);
+            // Fast 2.5s single-attempt timeout so a stale P2P relay is detected & healed in seconds, not 45s!
+            set_t(2500, 1);
         }
 
         Ok(fns)
@@ -207,12 +229,31 @@ fn perform_raw_login(
         }
     }
 
+    let is_local_p2p = host.trim() == "127.0.0.1" && port == LOCAL_P2P_SDK_PORT;
+
     if login_id == 0 {
-        Err(format!(
-            "Login Dahua SDK rechazado en {}:{} (código={})",
-            host, port, login_err
-        ))
+        // Dahua error codes: 1 = wrong password, 2 = invalid username, 7 = account locked;
+        // 3 / 9 / 10 = network / P2P relay timeout (NOT rejected credentials!).
+        if is_local_p2p && matches!(login_err, 0 | 3 | 9 | 10) {
+            P2P_CONSECUTIVE_TIMEOUTS.fetch_add(1, Ordering::SeqCst);
+        }
+        let msg = match login_err {
+            1 | 2 => format!("Credenciales rechazadas en {}:{} (código={})", host, port, login_err),
+            7 => format!("Cuenta bloqueada temporalmente en {}:{} (código=7)", host, port),
+            3 | 9 | 10 | 0 => {
+                if is_local_p2p {
+                    "Reconectando sesión P2P remota (timeout de enlace)...".to_string()
+                } else {
+                    format!("Tiempo de espera agotado conectando a {}:{}", host, port)
+                }
+            }
+            _ => format!("Enlace Dahua no disponible en {}:{} (código={})", host, port, login_err),
+        };
+        Err(msg)
     } else {
+        if is_local_p2p {
+            P2P_CONSECUTIVE_TIMEOUTS.store(0, Ordering::SeqCst);
+        }
         Ok(login_id)
     }
 }
@@ -440,6 +481,9 @@ impl DahuaSdkSession {
         }
 
         if real_handle == 0 {
+            if host.trim() == "127.0.0.1" && port == LOCAL_P2P_SDK_PORT {
+                P2P_CONSECUTIVE_TIMEOUTS.fetch_add(1, Ordering::SeqCst);
+            }
             unsafe {
                 ctx.stopped.store(true, Ordering::SeqCst);
                 let _ = (fns.play_set_dec_cb_ex)(play_port, None, 0);
@@ -448,9 +492,12 @@ impl DahuaSdkSession {
                 let _ = (fns.play_release_port)(play_port);
             }
             return Err(format!(
-                "CLIENT_RealPlayEx falló en {}:{} canal {}",
-                host, port, channel_1based
+                "Reconectando canal {} en {}:{}...",
+                channel_1based, host, port
             ));
+        }
+        if host.trim() == "127.0.0.1" && port == LOCAL_P2P_SDK_PORT {
+            P2P_CONSECUTIVE_TIMEOUTS.store(0, Ordering::SeqCst);
         }
 
         unsafe {
