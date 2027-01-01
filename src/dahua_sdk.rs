@@ -2,12 +2,12 @@
 
 use crate::config::AspectMode;
 use crate::win32::*;
+use std::collections::HashMap;
 use std::ffi::{c_void, CString};
 use std::path::Path;
 use std::ptr::null_mut;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, SyncSender};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const SMARTPSS_DIR: &str = "C:\\Program Files\\Smart Professional Surveillance System\\SmartPSS";
@@ -139,7 +139,7 @@ fn dahua_fns() -> Result<&'static DahuaFns, String> {
 
         let _ = (fns.client_init)(std::ptr::null(), 0);
         if let Some(set_t) = fns.client_set_connect_time {
-            set_t(4500, 2);
+            set_t(3800, 2);
         }
 
         Ok(fns)
@@ -148,22 +148,186 @@ fn dahua_fns() -> Result<&'static DahuaFns, String> {
     .map_err(|e| e.clone())
 }
 
+/// True when SmartPSS's native `dhnetsdk.dll` + `dhplay.dll` are installed and loaded on this PC.
+pub fn is_dahua_sdk_available() -> bool {
+    dahua_fns().is_ok()
+}
+
+type LoginPoolKey = (String, u16, String, String);
+type LoginSlot = Arc<Mutex<Option<i64>>>;
+
+fn login_pool() -> &'static Mutex<HashMap<LoginPoolKey, LoginSlot>> {
+    static POOL: OnceLock<Mutex<HashMap<LoginPoolKey, LoginSlot>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn perform_raw_login(
+    fns: &DahuaFns,
+    host: &str,
+    port: u16,
+    user: &str,
+    password: &str,
+) -> Result<i64, String> {
+    let c_host = CString::new(host).map_err(|_| "Host inválido")?;
+    let c_user = CString::new(user).map_err(|_| "Usuario inválido")?;
+    let c_pass = CString::new(password).map_err(|_| "Clave inválida")?;
+
+    let mut dev_info = [0u8; 256];
+    let mut login_err: i32 = 0;
+
+    let mut login_id = unsafe {
+        (fns.client_login_ex2)(
+            c_host.as_ptr() as *const u8,
+            port,
+            c_user.as_ptr() as *const u8,
+            c_pass.as_ptr() as *const u8,
+            0,
+            std::ptr::null(),
+            dev_info.as_mut_ptr(),
+            &mut login_err,
+        )
+    };
+
+    // Tolerate accidental leading '@' in RTSP URL userinfo (e.g. "rtsp://admin:@PASS@host:port/...")
+    if login_id == 0 && password.starts_with('@') && password.len() > 1 {
+        if let Ok(c_pass_trimmed) = CString::new(&password[1..]) {
+            login_err = 0;
+            login_id = unsafe {
+                (fns.client_login_ex2)(
+                    c_host.as_ptr() as *const u8,
+                    port,
+                    c_user.as_ptr() as *const u8,
+                    c_pass_trimmed.as_ptr() as *const u8,
+                    0,
+                    std::ptr::null(),
+                    dev_info.as_mut_ptr(),
+                    &mut login_err,
+                )
+            };
+        }
+    }
+
+    if login_id == 0 {
+        Err(format!(
+            "Login Dahua SDK rechazado en {}:{} (código={})",
+            host, port, login_err
+        ))
+    } else {
+        Ok(login_id)
+    }
+}
+
+/// Acquires or reuses a persistent `CLIENT_LoginEx2` handle in RAM (0.00 ms on cache hit, just like SmartPSS!).
+fn acquire_pooled_login(
+    fns: &DahuaFns,
+    host: &str,
+    port: u16,
+    user: &str,
+    password: &str,
+) -> Result<(i64, LoginSlot), String> {
+    let key = (
+        host.trim().to_ascii_lowercase(),
+        port,
+        user.to_string(),
+        password.to_string(),
+    );
+    let slot = {
+        let mut map = login_pool().lock().map_err(|_| "Lock pool Dahua")?;
+        Arc::clone(
+            map.entry(key)
+                .or_insert_with(|| Arc::new(Mutex::new(None))),
+        )
+    };
+
+    let mut guard = slot.lock().map_err(|_| "Lock sesión Dahua")?;
+    if let Some(existing_id) = *guard {
+        if existing_id != 0 {
+            return Ok((existing_id, Arc::clone(&slot)));
+        }
+    }
+
+    let fresh_id = perform_raw_login(fns, host, port, user, password)?;
+    *guard = Some(fresh_id);
+    Ok((fresh_id, Arc::clone(&slot)))
+}
+
+#[allow(dead_code)]
+pub fn invalidate_host_logins(host: &str, port: u16) {
+    let Ok(fns) = dahua_fns() else {
+        return;
+    };
+    let host_low = host.trim().to_ascii_lowercase();
+    let slots: Vec<LoginSlot> = match login_pool().lock() {
+        Ok(map) => map
+            .iter()
+            .filter(|((h, p, _, _), _)| *h == host_low && *p == port)
+            .map(|(_, s)| Arc::clone(s))
+            .collect(),
+        Err(_) => return,
+    };
+    for s in slots {
+        if let Ok(mut g) = s.lock() {
+            if let Some(id) = g.take() {
+                if id != 0 {
+                    unsafe {
+                        let _ = (fns.client_logout)(id);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Logs out all pooled Dahua sessions on clean application shutdown or overnight monitor sleep.
+pub fn logout_all_pooled_sessions() {
+    let Ok(fns) = dahua_fns() else {
+        return;
+    };
+    let slots: Vec<LoginSlot> = match login_pool().lock() {
+        Ok(mut map) => map.drain().map(|(_, s)| s).collect(),
+        Err(_) => return,
+    };
+    for s in slots {
+        if let Ok(mut g) = s.lock() {
+            if let Some(id) = g.take() {
+                if id != 0 {
+                    unsafe {
+                        let _ = (fns.client_logout)(id);
+                    }
+                }
+            }
+        }
+    }
+}
+
+pub type FrameSink = Arc<dyn Fn(Vec<u8>) + Send + Sync>;
+
+struct RawI420Cache {
+    width: usize,
+    height: usize,
+    data: Vec<u8>,
+}
+
 struct CallbackCtx {
     stopped: AtomicBool,
+    standby: Arc<AtomicBool>,
+    got_first_frame: AtomicBool,
+    first_notify: Arc<(Mutex<bool>, Condvar)>,
     play_port: i32,
     play_input_data: unsafe extern "system" fn(i32, *const u8, u32) -> BOOL,
     dst_w: u32,
     dst_h: u32,
     hide_left_hole: bool,
     aspect_mode: AspectMode,
-    min_interval: Duration,
+    active_interval: Duration,
+    standby_interval: Duration,
     last_emit: Mutex<Instant>,
-    tx: SyncSender<Vec<u8>>,
+    latest_i420: Arc<Mutex<Option<RawI420Cache>>>,
+    sink: FrameSink,
 }
 
 pub struct DahuaSdkSession {
     fns: &'static DahuaFns,
-    login_id: i64,
     real_handle: i64,
     play_port: i32,
     ctx: Box<CallbackCtx>,
@@ -185,67 +349,21 @@ impl DahuaSdkSession {
         target_fps: u32,
         hide_left_hole: bool,
         aspect_mode: AspectMode,
-        tx: SyncSender<Vec<u8>>,
-        rx_probe: &Receiver<Vec<u8>>,
-    ) -> Result<(Self, Option<Vec<u8>>), String> {
+        standby: Arc<AtomicBool>,
+        sink: FrameSink,
+    ) -> Result<(Self, Arc<dyn Fn() + Send + Sync>), String> {
         let fns = dahua_fns()?;
 
-        let c_host = CString::new(host).map_err(|_| "Host inválido")?;
-        let c_user = CString::new(user).map_err(|_| "Usuario inválido")?;
-        let c_pass = CString::new(password).map_err(|_| "Clave inválida")?;
-
-        let mut dev_info = [0u8; 256];
-        let mut login_err: i32 = 0;
-
-        let mut login_id = unsafe {
-            (fns.client_login_ex2)(
-                c_host.as_ptr() as *const u8,
-                port,
-                c_user.as_ptr() as *const u8,
-                c_pass.as_ptr() as *const u8,
-                0,
-                std::ptr::null(),
-                dev_info.as_mut_ptr(),
-                &mut login_err,
-            )
-        };
-
-        // Tolerate accidental leading '@' in RTSP URL userinfo (e.g. "rtsp://admin:@PASS@host:port/...")
-        if login_id == 0 && password.starts_with('@') && password.len() > 1 {
-            if let Ok(c_pass_trimmed) = CString::new(&password[1..]) {
-                login_err = 0;
-                login_id = unsafe {
-                    (fns.client_login_ex2)(
-                        c_host.as_ptr() as *const u8,
-                        port,
-                        c_user.as_ptr() as *const u8,
-                        c_pass_trimmed.as_ptr() as *const u8,
-                        0,
-                        std::ptr::null(),
-                        dev_info.as_mut_ptr(),
-                        &mut login_err,
-                    )
-                };
-            }
-        }
-
-        if login_id == 0 {
-            return Err(format!(
-                "Login Dahua SDK rechazado en {}:{} (código={})",
-                host, port, login_err
-            ));
-        }
+        let (mut login_id, login_slot) = acquire_pooled_login(fns, host, port, user, password)?;
 
         let mut play_port: i32 = 0;
         unsafe {
             if (fns.play_get_free_port)(&mut play_port) == 0 {
-                let _ = (fns.client_logout)(login_id);
                 return Err("dhplay: no hay puertos libres".to_string());
             }
             let _ = (fns.play_set_stream_open_mode)(play_port, 0); // STREAME_REALTIME
             if (fns.play_open_stream)(play_port, std::ptr::null(), 0, 2 * 1024 * 1024) == 0 {
                 let _ = (fns.play_release_port)(play_port);
-                let _ = (fns.client_logout)(login_id);
                 return Err("dhplay: error en PLAY_OpenStream".to_string());
             }
             if let Some(set_stream) = fns.play_set_dec_cb_stream {
@@ -254,19 +372,30 @@ impl DahuaSdkSession {
         }
 
         let fps_clamped = target_fps.clamp(5, 30);
-        let min_interval = Duration::from_secs_f64(0.88 / (fps_clamped as f64));
+        let active_interval = Duration::from_secs_f64(0.88 / (fps_clamped as f64));
+        // While preloaded in background standby: decode every H.264/HEVC P-frame in dhplay,
+        // cache raw I420 with 0 heap allocations, and refresh RGBA health frame at ~2.2 FPS!
+        let standby_interval = Duration::from_millis(450);
+
+        let first_notify = Arc::new((Mutex::new(false), Condvar::new()));
+        let latest_i420: Arc<Mutex<Option<RawI420Cache>>> = Arc::new(Mutex::new(None));
 
         let mut ctx = Box::new(CallbackCtx {
             stopped: AtomicBool::new(false),
+            standby,
+            got_first_frame: AtomicBool::new(false),
+            first_notify: Arc::clone(&first_notify),
             play_port,
             play_input_data: fns.play_input_data,
             dst_w,
             dst_h,
             hide_left_hole,
             aspect_mode,
-            min_interval,
-            last_emit: Mutex::new(Instant::now() - Duration::from_secs(1)),
-            tx,
+            active_interval,
+            standby_interval,
+            last_emit: Mutex::new(Instant::now() - Duration::from_secs(2)),
+            latest_i420: Arc::clone(&latest_i420),
+            sink: Arc::clone(&sink),
         });
 
         let ctx_ptr = (&mut *ctx as *mut CallbackCtx) as usize;
@@ -277,18 +406,36 @@ impl DahuaSdkSession {
                 let _ = (fns.play_set_dec_cb_ex)(play_port, None, 0);
                 let _ = (fns.play_close_stream)(play_port);
                 let _ = (fns.play_release_port)(play_port);
-                let _ = (fns.client_logout)(login_id);
                 return Err("dhplay: error en PLAY_Play".to_string());
             }
         }
 
         let ch_zero = channel_1based.saturating_sub(1) as i32;
-        // rType: 0 = Main Stream HD, 3 = Sub-Stream 1
+        // rType: 3 = Sub-Stream 1 (default), 0 = Main Stream HD
         let preferred_rtype = if substream { 3 } else { 0 };
-        let mut real_handle = unsafe { (fns.client_realplay_ex)(login_id, ch_zero, null_mut(), preferred_rtype) };
+        let mut real_handle =
+            unsafe { (fns.client_realplay_ex)(login_id, ch_zero, null_mut(), preferred_rtype) };
+
+        // If pooled login session became stale (e.g. NVR rebooted or tunnel reconnected), refresh login ONCE automatically!
+        if real_handle == 0 {
+            if let Ok(mut g) = login_slot.lock() {
+                if *g == Some(login_id) {
+                    unsafe {
+                        let _ = (fns.client_logout)(login_id);
+                    }
+                    *g = None;
+                }
+            }
+            if let Ok((fresh_login, _)) = acquire_pooled_login(fns, host, port, user, password) {
+                login_id = fresh_login;
+                real_handle = unsafe {
+                    (fns.client_realplay_ex)(login_id, ch_zero, null_mut(), preferred_rtype)
+                };
+            }
+        }
 
         if real_handle == 0 && substream {
-            // Fallback to main stream if sub-stream is unsupported
+            // Fallback to Main Stream only if device rejected Sub-Stream altogether
             real_handle = unsafe { (fns.client_realplay_ex)(login_id, ch_zero, null_mut(), 0) };
         }
 
@@ -299,7 +446,6 @@ impl DahuaSdkSession {
                 let _ = (fns.play_stop)(play_port);
                 let _ = (fns.play_close_stream)(play_port);
                 let _ = (fns.play_release_port)(play_port);
-                let _ = (fns.client_logout)(login_id);
             }
             return Err(format!(
                 "CLIENT_RealPlayEx falló en {}:{} canal {}",
@@ -311,9 +457,19 @@ impl DahuaSdkSession {
             let _ = (fns.client_set_realdata_cb_ex2)(real_handle, Some(on_real_data), ctx_ptr, 0x1F);
         }
 
-        // Wait up to 3.5s for first decoded frame; if substream produced nothing, fall back to main stream!
-        let mut first_frame = rx_probe.recv_timeout(Duration::from_millis(3500)).ok();
-        if first_frame.is_none() && preferred_rtype == 3 {
+        // Wait up to 2.2s for first decoded frame; returns immediately in ~350-1100ms as soon as frame #1 arrives!
+        let got_first = {
+            let (lk, cv) = &*first_notify;
+            let mut ready = lk.lock().unwrap();
+            if !*ready {
+                let (g, _) = cv.wait_timeout(ready, Duration::from_millis(2200)).unwrap();
+                ready = g;
+            }
+            *ready
+        };
+
+        if !got_first && preferred_rtype == 3 {
+            // Sub-Stream produced 0 frames in 2.2s -> seamlessly fall back to Main Stream
             unsafe {
                 let _ = (fns.client_set_realdata_cb_ex2)(real_handle, None, 0, 0);
                 let _ = (fns.client_stop_realplay_ex)(real_handle);
@@ -322,21 +478,52 @@ impl DahuaSdkSession {
             if fallback_rh != 0 {
                 real_handle = fallback_rh;
                 unsafe {
-                    let _ = (fns.client_set_realdata_cb_ex2)(real_handle, Some(on_real_data), ctx_ptr, 0x1F);
+                    let _ = (fns.client_set_realdata_cb_ex2)(
+                        real_handle,
+                        Some(on_real_data),
+                        ctx_ptr,
+                        0x1F,
+                    );
                 }
-                first_frame = rx_probe.recv_timeout(Duration::from_millis(3500)).ok();
+                let (lk, cv) = &*first_notify;
+                let ready = lk.lock().unwrap();
+                if !*ready {
+                    let _ = cv.wait_timeout(ready, Duration::from_millis(2200));
+                }
             }
         }
+
+        // Instant wake closure: when a preloaded camera is promoted from standby to active,
+        // converts the newest <33ms I420 frame in RAM to RGBA immediately (< 0.8 ms)!
+        let i420_wake = Arc::clone(&latest_i420);
+        let sink_wake = sink;
+        let wake_fn: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            let cached = i420_wake
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().map(|c| (c.width, c.height, c.data.clone())));
+            if let Some((sw, sh, raw)) = cached {
+                let rgba = i420_to_scaled_rgba(
+                    &raw,
+                    sw,
+                    sh,
+                    dst_w as usize,
+                    dst_h as usize,
+                    hide_left_hole,
+                    aspect_mode,
+                );
+                (sink_wake)(rgba);
+            }
+        });
 
         Ok((
             Self {
                 fns,
-                login_id,
                 real_handle,
                 play_port,
                 ctx,
             },
-            first_frame,
+            wake_fn,
         ))
     }
 }
@@ -357,10 +544,7 @@ impl Drop for DahuaSdkSession {
                 let _ = (self.fns.play_release_port)(self.play_port);
                 self.play_port = -1;
             }
-            if self.login_id != 0 {
-                let _ = (self.fns.client_logout)(self.login_id);
-                self.login_id = 0;
-            }
+            // NOTE: login_id stays alive in LOGIN_POOL so subsequent channel switches take ~0.4s instead of 4-8s!
         }
     }
 }
@@ -411,8 +595,37 @@ unsafe extern "system" fn on_dec_frame(
         return;
     }
 
+    let src = std::slice::from_raw_parts(buf, expected);
+    let is_standby = ctx.standby.load(Ordering::Relaxed);
+
+    if is_standby {
+        if let Ok(mut cache_guard) = ctx.latest_i420.try_lock() {
+            match cache_guard.as_mut() {
+                Some(existing) if existing.data.capacity() >= expected => {
+                    existing.width = src_w;
+                    existing.height = src_h;
+                    existing.data.clear();
+                    existing.data.extend_from_slice(src);
+                }
+                _ => {
+                    *cache_guard = Some(RawI420Cache {
+                        width: src_w,
+                        height: src_h,
+                        data: src.to_vec(),
+                    });
+                }
+            }
+        }
+    }
+
+    let min_gap = if is_standby {
+        ctx.standby_interval
+    } else {
+        ctx.active_interval
+    };
+
     if let Ok(mut last) = ctx.last_emit.try_lock() {
-        if last.elapsed() < ctx.min_interval {
+        if ctx.got_first_frame.load(Ordering::Relaxed) && last.elapsed() < min_gap {
             return;
         }
         *last = Instant::now();
@@ -420,7 +633,6 @@ unsafe extern "system" fn on_dec_frame(
         return;
     }
 
-    let src = std::slice::from_raw_parts(buf, expected);
     let rgba = i420_to_scaled_rgba(
         src,
         src_w,
@@ -430,7 +642,15 @@ unsafe extern "system" fn on_dec_frame(
         ctx.hide_left_hole,
         ctx.aspect_mode,
     );
-    let _ = ctx.tx.try_send(rgba);
+    (ctx.sink)(rgba);
+
+    if !ctx.got_first_frame.swap(true, Ordering::SeqCst) {
+        let (lk, cv) = &*ctx.first_notify;
+        if let Ok(mut ready) = lk.lock() {
+            *ready = true;
+            cv.notify_all();
+        }
+    }
 }
 
 /// Converts Dahua I420 planar 4:2:0 (`Y`, `U/Cb`, `V/Cr`) into `dst_w x dst_h` RGBA

@@ -45,21 +45,53 @@ pub const REG_DWORD: u32 = 4;
 pub const ERROR_ALREADY_EXISTS: u32 = 183;
 pub const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF;
 
+pub const WM_CREATE: u32 = 0x0001;
 pub const WM_DESTROY: u32 = 0x0002;
+pub const WM_SIZE: u32 = 0x0005;
+pub const WM_PAINT: u32 = 0x000F;
+pub const WM_CLOSE: u32 = 0x0010;
+pub const WM_ERASEBKGND: u32 = 0x0014;
+pub const WM_SETCURSOR: u32 = 0x0020;
+pub const WM_SETFONT: u32 = 0x0030;
+pub const WM_KEYDOWN: u32 = 0x0100;
+pub const WM_SYSKEYDOWN: u32 = 0x0104;
 pub const WM_COMMAND: u32 = 0x0111;
+pub const WM_LBUTTONDOWN: u32 = 0x0201;
+pub const WM_MOUSEWHEEL: u32 = 0x020A;
 pub const WM_POWERBROADCAST: u32 = 0x0218;
 pub const WM_HOTKEY: u32 = 0x0312;
 pub const WM_RBUTTONUP: u32 = 0x0205;
 pub const WM_LBUTTONDBLCLK: u32 = 0x0203;
 pub const WM_APP_TRAY: u32 = 0x8000 + 42;
 
+pub const WS_OVERLAPPED: u32 = 0x0000_0000;
+pub const WS_CAPTION: u32 = 0x00C0_0000;
+pub const WS_SYSMENU: u32 = 0x0008_0000;
+pub const WS_MINIMIZEBOX: u32 = 0x0002_0000;
+pub const WS_CLIPCHILDREN: u32 = 0x0200_0000;
+pub const WS_VISIBLE: u32 = 0x1000_0000;
+pub const WS_CHILD: u32 = 0x4000_0000;
+pub const WS_TABSTOP: u32 = 0x0001_0000;
+pub const BS_PUSHBUTTON: u32 = 0x0000_0000;
+pub const BS_DEFPUSHBUTTON: u32 = 0x0000_0001;
+
 pub const PBT_POWERSETTINGCHANGE: usize = 0x8013;
 pub const SPI_GETSCREENSAVERRUNNING: u32 = 0x0072;
 pub const MOD_ALT: u32 = 0x0001;
 pub const MOD_CONTROL: u32 = 0x0002;
 pub const MOD_NOREPEAT: u32 = 0x4000;
+pub const VK_RETURN: u32 = 0x0D;
+pub const VK_CONTROL: i32 = 0x11;
+pub const VK_MENU: i32 = 0x12;
+pub const VK_ESCAPE: u32 = 0x1B;
+pub const VK_SPACE: u32 = 0x20;
+pub const VK_END: u32 = 0x23;
+pub const VK_HOME: u32 = 0x24;
 pub const VK_LEFT: u32 = 0x25;
+pub const VK_UP: u32 = 0x26;
 pub const VK_RIGHT: u32 = 0x27;
+pub const VK_DOWN: u32 = 0x28;
+pub const PROCESS_TERMINATE: u32 = 0x0001;
 pub const SYNCHRONIZE: u32 = 0x0010_0000;
 pub const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
 
@@ -83,12 +115,59 @@ pub const NIF_INFO: u32 = 0x0000_0010;
 pub const NIIF_INFO: u32 = 0x0000_0001;
 
 pub const IDI_APPLICATION: *const u16 = 32512usize as *const u16;
+pub const IDC_ARROW: *const u16 = 32512usize as *const u16;
+pub const IDC_HAND: *const u16 = 32649usize as *const u16;
 pub const SW_SHOWNORMAL: i32 = 1;
+pub const SW_SHOW: i32 = 5;
+pub const SW_RESTORE: i32 = 9;
+pub const SM_CXSCREEN: i32 = 0;
+pub const SM_CYSCREEN: i32 = 1;
 pub const CF_UNICODETEXT: u32 = 13;
 pub const MB_OK: u32 = 0x0000_0000;
+pub const MB_YESNOCANCEL: u32 = 0x0000_0003;
+pub const MB_YESNO: u32 = 0x0000_0004;
+pub const MB_ICONQUESTION: u32 = 0x0000_0020;
 pub const MB_ICONINFORMATION: u32 = 0x0000_0040;
 pub const MB_ICONWARNING: u32 = 0x0000_0030;
+pub const IDCANCEL: i32 = 2;
+pub const IDYES: i32 = 6;
+pub const IDNO: i32 = 7;
 pub const LOAD_WITH_ALTERED_SEARCH_PATH: u32 = 0x0000_0008;
+
+pub const TRANSPARENT: i32 = 1;
+pub const DT_LEFT: u32 = 0x0000_0000;
+pub const DT_CENTER: u32 = 0x0000_0001;
+pub const DT_RIGHT: u32 = 0x0000_0002;
+pub const DT_VCENTER: u32 = 0x0000_0004;
+pub const DT_SINGLELINE: u32 = 0x0000_0020;
+pub const DT_NOPREFIX: u32 = 0x0000_0800;
+pub const DT_END_ELLIPSIS: u32 = 0x0000_8000;
+pub const SRCCOPY: u32 = 0x00CC_0020;
+pub const PS_SOLID: i32 = 0;
+pub const FW_NORMAL: i32 = 400;
+pub const FW_SEMIBOLD: i32 = 600;
+pub const FW_BOLD: i32 = 700;
+pub const DEFAULT_CHARSET: u32 = 1;
+pub const CLEARTYPE_QUALITY: u32 = 5;
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct RECT {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[repr(C)]
+pub struct PAINTSTRUCT {
+    pub hdc: HANDLE,
+    pub fErase: BOOL,
+    pub rcPaint: RECT,
+    pub fRestore: BOOL,
+    pub fIncUpdate: BOOL,
+    pub rgbReserved: [u8; 32],
+}
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -220,6 +299,7 @@ extern "system" {
     pub fn OpenMutexW(dwDesiredAccess: u32, bInheritHandle: BOOL, lpName: *const u16) -> HANDLE;
     pub fn ReleaseMutex(hMutex: HANDLE) -> BOOL;
     pub fn OpenProcess(dwDesiredAccess: u32, bInheritHandle: BOOL, dwProcessId: u32) -> HANDLE;
+    pub fn TerminateProcess(hProcess: HANDLE, uExitCode: u32) -> BOOL;
     pub fn QueryFullProcessImageNameW(
         hProcess: HANDLE,
         dwFlags: u32,
@@ -480,9 +560,38 @@ extern "system" {
         wMsgFilterMax: u32,
         wRemoveMsg: u32,
     ) -> BOOL;
+    pub fn GetMessageW(
+        lpMsg: *mut MSG,
+        hWnd: HWND,
+        wMsgFilterMin: u32,
+        wMsgFilterMax: u32,
+    ) -> BOOL;
     pub fn TranslateMessage(lpMsg: *const MSG) -> BOOL;
     pub fn DispatchMessageW(lpMsg: *const MSG) -> isize;
     pub fn PostQuitMessage(nExitCode: i32);
+    pub fn ShowWindow(hWnd: HWND, nCmdShow: i32) -> BOOL;
+    pub fn UpdateWindow(hWnd: HWND) -> BOOL;
+    pub fn InvalidateRect(hWnd: HWND, lpRect: *const RECT, bErase: BOOL) -> BOOL;
+    pub fn BeginPaint(hWnd: HWND, lpPaint: *mut PAINTSTRUCT) -> HANDLE;
+    pub fn EndPaint(hWnd: HWND, lpPaint: *const PAINTSTRUCT) -> BOOL;
+    pub fn GetClientRect(hWnd: HWND, lpRect: *mut RECT) -> BOOL;
+    pub fn SetWindowTextW(hWnd: HWND, lpString: *const u16) -> BOOL;
+    pub fn IsWindow(hWnd: HWND) -> BOOL;
+    pub fn SetFocus(hWnd: HWND) -> HWND;
+    pub fn GetSystemMetrics(nIndex: i32) -> i32;
+    pub fn LoadCursorW(hInstance: HINSTANCE, lpCursorName: *const u16) -> HANDLE;
+    pub fn SetCursor(hCursor: HANDLE) -> HANDLE;
+    pub fn SendMessageW(hWnd: HWND, Msg: u32, wParam: usize, lParam: isize) -> isize;
+    pub fn GetKeyState(nVirtKey: i32) -> i16;
+    pub fn FillRect(hDC: HANDLE, lprc: *const RECT, hbr: HANDLE) -> i32;
+    pub fn FrameRect(hDC: HANDLE, lprc: *const RECT, hbr: HANDLE) -> i32;
+    pub fn DrawTextW(
+        hdc: HANDLE,
+        lpchText: *const u16,
+        cchText: i32,
+        lprc: *mut RECT,
+        format: u32,
+    ) -> i32;
     pub fn CreatePopupMenu() -> HMENU;
     pub fn AppendMenuW(hMenu: HMENU, uFlags: u32, uIDNewItem: usize, lpNewItem: *const u16) -> BOOL;
     pub fn TrackPopupMenu(
@@ -522,6 +631,57 @@ extern "system" {
         fWinIni: u32,
     ) -> BOOL;
     pub fn GetClassNameW(hWnd: HWND, lpClassName: *mut u16, nMaxCount: i32) -> i32;
+}
+
+#[link(name = "gdi32")]
+extern "system" {
+    pub fn CreateFontW(
+        cHeight: i32,
+        cWidth: i32,
+        cEscapement: i32,
+        cOrientation: i32,
+        cWeight: i32,
+        bItalic: u32,
+        bUnderline: u32,
+        bStrikeOut: u32,
+        iCharSet: u32,
+        iOutPrecision: u32,
+        iClipPrecision: u32,
+        iQuality: u32,
+        iPitchAndFamily: u32,
+        pszFaceName: *const u16,
+    ) -> HANDLE;
+    pub fn SelectObject(hdc: HANDLE, h: HANDLE) -> HANDLE;
+    pub fn DeleteObject(ho: HANDLE) -> BOOL;
+    pub fn CreateSolidBrush(color: u32) -> HANDLE;
+    pub fn CreatePen(iStyle: i32, cWidth: i32, color: u32) -> HANDLE;
+    pub fn RoundRect(
+        hdc: HANDLE,
+        left: i32,
+        top: i32,
+        right: i32,
+        bottom: i32,
+        width: i32,
+        height: i32,
+    ) -> BOOL;
+    pub fn MoveToEx(hdc: HANDLE, x: i32, y: i32, lppt: *mut POINT) -> BOOL;
+    pub fn LineTo(hdc: HANDLE, x: i32, y: i32) -> BOOL;
+    pub fn SetBkMode(hdc: HANDLE, mode: i32) -> i32;
+    pub fn SetTextColor(hdc: HANDLE, color: u32) -> u32;
+    pub fn CreateCompatibleDC(hdc: HANDLE) -> HANDLE;
+    pub fn CreateCompatibleBitmap(hdc: HANDLE, cx: i32, cy: i32) -> HANDLE;
+    pub fn DeleteDC(hdc: HANDLE) -> BOOL;
+    pub fn BitBlt(
+        hdc: HANDLE,
+        x: i32,
+        y: i32,
+        cx: i32,
+        cy: i32,
+        hdcSrc: HANDLE,
+        x1: i32,
+        y1: i32,
+        rop: u32,
+    ) -> BOOL;
 }
 
 #[link(name = "shell32")]

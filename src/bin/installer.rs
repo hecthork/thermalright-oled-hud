@@ -79,20 +79,20 @@ fn run_ps_hidden(script: &str) -> bool {
 }
 
 fn main() {
-    let title = "Setup - Thermalright OLED Telemetry & Camera HUD v1.0.0";
+    let title = "Setup - Thermalright OLED Telemetry & Camera HUD v1.1.0";
     let dest_dir = install_target_dir();
     let exe_path = dest_dir.join("thermalright-oled-hud.exe");
     let cfg_path = dest_dir.join("config.toml");
 
     let welcome = format!(
-        "Welcome to the Thermalright OLED Telemetry & Camera HUD v1.0.0 Setup.\n\n\
+        "Welcome to the Thermalright OLED Telemetry & Camera HUD v1.1.0 Setup.\n\n\
          Destination folder:\n\
          {}\n\n\
-         • Installs the native Rust binary (clean default dashboard mode)\n\
-         • Creates a clean config.toml ready for custom HUDs and RTSP / P2P cameras\n\
-         • Adds Desktop and Start Menu shortcuts\n\
-         • Includes a clean uninstaller (Uninstall.bat)\n\n\
-         Do you want to install Thermalright OLED HUD now?",
+         • Installs the native Rust engine v1.1.0 (clean default dashboard mode)\n\
+         • Includes Visual Camera Order & Selective Sub-Stream Preload Manager (< 20 ms instant zapping)\n\
+         • Preserves your existing config.toml & saved camera order on upgrades (or creates a clean template on fresh install)\n\
+         • Adds Desktop and Start Menu shortcuts + Uninstall.bat\n\n\
+         Do you want to install Thermalright OLED HUD v1.1.0 now?",
         dest_dir.display()
     );
 

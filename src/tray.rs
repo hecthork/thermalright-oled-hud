@@ -1,4 +1,5 @@
-use crate::config::{AppConfig, CustomCamera};
+use crate::cam_manager::open_camera_manager;
+use crate::config::{AppConfig, CameraId, CustomCamera};
 use crate::p2p::CameraChannel;
 use crate::video::ParsedCameraUrl;
 use crate::win32::*;
@@ -34,9 +35,11 @@ const ID_CAROUSEL_30: usize = 92;
 const ID_CAROUSEL_60: usize = 93;
 const ID_CAM_PREV: usize = 94;
 const ID_CAM_NEXT: usize = 95;
+const ID_OPEN_CAM_MANAGER: usize = 96;
 
 const ID_CAM_BASE: usize = 600; // 601..632 => SmartPSS channel 1..32
 const ID_RTSP_CAM_BASE: usize = 700; // 701..764 => Custom RTSP camera 1..64
+const ID_ORDERED_CAM_BASE: usize = 800; // 801..896 => Custom-ordered camera playlist #1..96
 
 const ID_FPS_15: usize = 101;
 const ID_FPS_20: usize = 105;
@@ -61,6 +64,7 @@ const ID_OPEN_CONFIG: usize = 501;
 const ID_OPEN_LOG: usize = 502;
 pub const ID_CAPTURE_OPEN: usize = 503;
 pub const ID_CAPTURE_SILENT: usize = 504;
+pub const ID_FLUSH_LOG_SILENT: usize = 505;
 const ID_EXIT: usize = 999;
 
 pub struct SharedStatus {
@@ -365,7 +369,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
         let _ = AppendMenuW(rtsp_menu, MF_STRING, ID_OPEN_CONFIG, w_edit_rtsp.as_ptr());
         let _ = AppendMenuW(rtsp_menu, MF_SEPARATOR, 0, null());
         let rsub_flags = MF_STRING | if st.config.rtsp_substream { MF_CHECKED } else { 0 };
-        let w_rsub = to_wide("Usar Sub-Stream ligero (por defecto: Main Stream HD)");
+        let w_rsub = to_wide("Usar Sub-Stream ligero (Por defecto siempre activo; desmarcar = Main Stream HD)");
         let _ = AppendMenuW(rtsp_menu, rsub_flags, ID_RTSP_SUBSTREAM, w_rsub.as_ptr());
 
         let w_rtsp_root = to_wide("Cámaras RTSP / IP Personalizadas");
@@ -382,25 +386,70 @@ unsafe fn show_context_menu(hwnd: HWND) {
             let checked = (st.config.mode == "camera" || st.config.mode == "camera_hud")
                 && st.config.camera_channel == cam.channel_num;
             let flags = MF_STRING | if checked { MF_CHECKED } else { 0 };
-            let lbl = to_wide(&format!("CH{:02}: {}", cam.channel_num, cam.name));
+            let pre_tag = if st.config.is_camera_preloaded(&CameraId::P2pChannel(cam.channel_num)) {
+                " [⚡ PRECARGADA]"
+            } else {
+                ""
+            };
+            let lbl = to_wide(&format!("CH{:02}: {}{}", cam.channel_num, cam.name, pre_tag));
             let _ = AppendMenuW(cam_menu, flags, ID_CAM_BASE + cam.channel_num as usize, lbl.as_ptr());
         }
         let _ = AppendMenuW(cam_menu, MF_SEPARATOR, 0, null());
         let sub_flags = MF_STRING | if st.config.camera_substream { MF_CHECKED } else { 0 };
-        let w_sub = to_wide("Usar Sub-Stream (Fluido para conexión remota)");
+        let w_sub = to_wide("Usar Sub-Stream ligero (Por defecto siempre activo; desmarcar = Main Stream HD)");
         let _ = AppendMenuW(cam_menu, sub_flags, ID_CAM_SUBSTREAM, w_sub.as_ptr());
 
         let w_cam_root = to_wide(&format!("Cámaras Dahua P2P / SmartPSS ({})", nvr_lbl));
         let _ = AppendMenuW(menu, MF_POPUP, cam_menu as usize, w_cam_root.as_ptr());
     }
 
-    // Submenu 2b: Camera Switching Hotkeys (Ctrl+Alt+Arrows) & Optional Carousel (Disabled by default)
+    // Direct 1-click entry to the Camera Order & Sub-Stream Preload Manager GUI!
+    let preload_count = st.config.preloaded_cameras.len();
+    let mgr_root_lbl = if preload_count > 0 {
+        to_wide(&format!(
+            "⚡ Configurar Orden y Precarga de Cámaras ({} en Sub-Stream RAM)...",
+            preload_count
+        ))
+    } else {
+        to_wide("⚡ Configurar Orden y Precarga de Cámaras (Ctrl+Alt+◄/►)...")
+    };
+    let _ = AppendMenuW(menu, MF_STRING, ID_OPEN_CAM_MANAGER, mgr_root_lbl.as_ptr());
+
+    // Submenu 2b: Camera Switching Hotkeys (Ctrl+Alt+Arrows), Custom Order List & Optional Carousel
     let car_menu = CreatePopupMenu();
     if !car_menu.is_null() {
+        let w_mgr_sub = to_wide("⚙ Abrir Gestor de Orden y Precarga Sub-Stream...");
+        let _ = AppendMenuW(car_menu, MF_STRING, ID_OPEN_CAM_MANAGER, w_mgr_sub.as_ptr());
+        let _ = AppendMenuW(car_menu, MF_SEPARATOR, 0, null());
         let w_prev = to_wide("◄ Cámara Anterior Ahora  (Ctrl+Alt+Flecha Izq)");
         let w_next = to_wide("► Cámara Siguiente Ahora (Ctrl+Alt+Flecha Der)");
         let _ = AppendMenuW(car_menu, MF_STRING, ID_CAM_PREV, w_prev.as_ptr());
         let _ = AppendMenuW(car_menu, MF_STRING, ID_CAM_NEXT, w_next.as_ptr());
+
+        let resolved = st.config.resolve_cameras(&st.cameras, false);
+        if !resolved.is_empty() {
+            let _ = AppendMenuW(car_menu, MF_SEPARATOR, 0, null());
+            let active_id = st.config.active_camera_id();
+            for (pos, entry) in resolved.iter().take(96).enumerate() {
+                let checked = active_id.as_ref() == Some(&entry.id);
+                let flags = MF_STRING | if checked { MF_CHECKED } else { 0 };
+                let tags = match (entry.preloaded, entry.in_cycle) {
+                    (true, true) => " [⚡ RAM]",
+                    (true, false) => " [⚡ RAM | Omitida de giro]",
+                    (false, true) => "",
+                    (false, false) => " [Omitida de giro]",
+                };
+                let item_lbl = to_wide(&format!(
+                    "#{:02}: {} — {}{}",
+                    pos + 1,
+                    entry.name,
+                    entry.source_tag,
+                    tags
+                ));
+                let _ = AppendMenuW(car_menu, flags, ID_ORDERED_CAM_BASE + pos + 1, item_lbl.as_ptr());
+            }
+        }
+
         let _ = AppendMenuW(car_menu, MF_SEPARATOR, 0, null());
         for (id, sec, lbl) in [
             (
@@ -416,7 +465,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
             let w = to_wide(lbl);
             let _ = AppendMenuW(car_menu, flags, id, w.as_ptr());
         }
-        let w_car_root = to_wide("Cambio de Cámara (Ctrl+Alt+◄/►) & Carrusel");
+        let w_car_root = to_wide("Secuencia Ctrl+Alt+◄/► & Carrusel");
         let _ = AppendMenuW(menu, MF_POPUP, car_menu as usize, w_car_root.as_ptr());
     }
 
@@ -548,6 +597,10 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
         open_file_in_shell(&log_path);
         return;
     }
+    if cmd == ID_FLUSH_LOG_SILENT {
+        let _ = crate::flush_ram_log_to_file();
+        return;
+    }
     if cmd == ID_CAPTURE_OPEN {
         crate::request_live_screenshot(true);
         return;
@@ -558,6 +611,12 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
     }
     if cmd == ID_TOGGLE_AUTOSTART {
         toggle_windows_autostart();
+        return;
+    }
+    if cmd == ID_OPEN_CAM_MANAGER {
+        if let Some(state_arc) = (*std::ptr::addr_of!(GLOBAL_STATE)).as_ref() {
+            open_camera_manager(Arc::clone(state_arc));
+        }
         return;
     }
     if cmd == ID_ADD_RTSP_CLIPBOARD {
@@ -576,6 +635,7 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
                     st.config.save();
                 }
             }
+            crate::notify_immediate_camera_switch();
         }
         return;
     }
@@ -587,6 +647,19 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
         return;
     };
 
+    if cmd > ID_ORDERED_CAM_BASE && cmd <= ID_ORDERED_CAM_BASE + 96 {
+        let ord_idx = cmd - ID_ORDERED_CAM_BASE - 1;
+        let resolved = st.config.resolve_cameras(&st.cameras, false);
+        if let Some(entry) = resolved.get(ord_idx) {
+            let keep_hud = !matches!(st.config.mode.as_str(), "camera" | "rtsp" | "video");
+            activate_camera_id(&mut st.config, &entry.id, keep_hud);
+            st.config.save();
+            drop(st);
+            crate::notify_immediate_camera_switch();
+        }
+        return;
+    }
+
     if cmd > ID_RTSP_CAM_BASE && cmd <= ID_RTSP_CAM_BASE + 64 {
         let idx = cmd - ID_RTSP_CAM_BASE;
         if idx >= 1 && idx <= st.config.rtsp_cameras.len() {
@@ -595,6 +668,8 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
                 st.config.mode = "rtsp_hud".to_string();
             }
             st.config.save();
+            drop(st);
+            crate::notify_immediate_camera_switch();
         }
         return;
     }
@@ -605,6 +680,8 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
             st.config.mode = "camera_hud".to_string();
         }
         st.config.save();
+        drop(st);
+        crate::notify_immediate_camera_switch();
         return;
     }
 
@@ -669,6 +746,8 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
         _ => return,
     }
     st.config.save();
+    drop(st);
+    crate::notify_immediate_camera_switch();
 }
 
 unsafe fn handle_add_rtsp_from_clipboard(hwnd: HWND) {
@@ -717,6 +796,10 @@ unsafe fn handle_add_rtsp_from_clipboard(hwnd: HWND) {
                 name: auto_name.clone(),
                 url: raw_url,
             });
+            let new_key = format!("rtsp:{}", next_num);
+            if !st.config.camera_order.iter().any(|k| k == &new_key) {
+                st.config.camera_order.push(new_key);
+            }
             st.config.active_rtsp_camera = next_num;
             st.config.mode = "rtsp_hud".to_string();
             if st.config.fps > 30 {
@@ -726,6 +809,7 @@ unsafe fn handle_add_rtsp_from_clipboard(hwnd: HWND) {
             (auto_name, parsed.redacted_display())
         }
     };
+    crate::notify_immediate_camera_switch();
 
     let title = to_wide("Cámara RTSP Activada - Thermalright OLED");
     let body = to_wide(&format!(
@@ -810,72 +894,46 @@ unsafe fn toggle_windows_autostart() {
     let _ = RegCloseKey(h_key);
 }
 
-#[derive(Clone, PartialEq, Eq)]
-enum CamEntry {
-    SmartPss(u32),
-    CustomRtsp(usize), // 1-based index
-}
-
-fn is_configured_smartpss_channel(name: &str) -> bool {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    if let Some(rest) = trimmed.strip_prefix("Channel") {
-        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
-            return false;
+fn activate_camera_id(cfg: &mut AppConfig, cid: &CameraId, keep_hud: bool) {
+    match *cid {
+        CameraId::P2pChannel(ch) => {
+            cfg.camera_channel = ch;
+            cfg.mode = if keep_hud { "camera_hud" } else { "camera" }.to_string();
+        }
+        CameraId::CustomRtsp(idx) => {
+            cfg.active_rtsp_camera = idx;
+            cfg.mode = if keep_hud { "rtsp_hud" } else { "rtsp" }.to_string();
         }
     }
-    true
 }
 
-/// Steps to the next (`+1`) or previous (`-1`) camera across all configured P2P NVR channels
-/// and custom `[[rtsp_cameras]]` entries, keeping HUD visibility intact.
+/// Steps to the next (`+1`) or previous (`-1`) camera strictly following the user's custom
+/// `camera_order` (and `in_cycle` enabled checkboxes), completely independent of Dahua NVR channel numbering!
 pub fn cycle_camera_step(cfg: &mut AppConfig, cameras: &[CameraChannel], step: i32) -> bool {
-    let mut playlist: Vec<CamEntry> = Vec::new();
-
-    if !cfg.nvr_serial.trim().is_empty()
-        && !cfg.nvr_user.trim().is_empty()
-        && !cfg.nvr_password.trim().is_empty()
-    {
-        for cam in cameras {
-            if is_configured_smartpss_channel(&cam.name) || cam.channel_num == cfg.camera_channel {
-                playlist.push(CamEntry::SmartPss(cam.channel_num));
-            }
-        }
-    }
-    for idx in 1..=cfg.rtsp_cameras.len() {
-        playlist.push(CamEntry::CustomRtsp(idx));
-    }
-
-    if playlist.is_empty() {
+    let resolved = cfg.resolve_cameras(cameras, false);
+    if resolved.is_empty() {
         return false;
+    }
+
+    let mut playlist: Vec<CameraId> = resolved
+        .iter()
+        .filter(|e| e.in_cycle)
+        .map(|e| e.id.clone())
+        .collect();
+    // Safety fallback if user temporarily unchecked every single camera from cycle
+    if playlist.is_empty() {
+        playlist = resolved.iter().map(|e| e.id.clone()).collect();
     }
 
     let keep_hud = !matches!(cfg.mode.as_str(), "camera" | "rtsp" | "video");
-    let current = if cfg.mode == "rtsp" || cfg.mode == "rtsp_hud" {
-        Some(CamEntry::CustomRtsp(cfg.active_rtsp_camera.max(1)))
-    } else if cfg.mode == "camera" || cfg.mode == "camera_hud" {
-        Some(CamEntry::SmartPss(cfg.camera_channel))
-    } else {
-        None
-    };
+    let current = cfg.active_camera_id();
 
     let next_idx = match current.and_then(|cur| playlist.iter().position(|x| *x == cur)) {
         Some(pos) => (pos as isize + step as isize).rem_euclid(playlist.len() as isize) as usize,
         None => 0,
     };
 
-    match playlist[next_idx] {
-        CamEntry::SmartPss(ch) => {
-            cfg.camera_channel = ch;
-            cfg.mode = if keep_hud { "camera_hud" } else { "camera" }.to_string();
-        }
-        CamEntry::CustomRtsp(idx) => {
-            cfg.active_rtsp_camera = idx;
-            cfg.mode = if keep_hud { "rtsp_hud" } else { "rtsp" }.to_string();
-        }
-    }
+    activate_camera_id(cfg, &playlist[next_idx], keep_hud);
     true
 }
 

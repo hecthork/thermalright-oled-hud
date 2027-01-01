@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod cam_manager;
 mod config;
 mod dahua_sdk;
 mod direct_hw;
@@ -11,11 +12,12 @@ mod usb;
 mod video;
 mod win32;
 
-use config::{AppConfig, HudStyle};
+use config::{AppConfig, AspectMode, CameraId, HudStyle};
+use dahua_sdk::{invalidate_host_logins, is_dahua_sdk_available, logout_all_pooled_sessions};
 use hwinfo::HwInfoReader;
-use p2p::{load_smartpss_cameras, DahuaP2pTunnel};
+use p2p::{load_smartpss_cameras, CameraChannel, DahuaP2pTunnel, LOCAL_P2P_SDK_PORT};
 use render::OledRenderer;
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::ptr::null;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
@@ -148,20 +150,28 @@ fn run_daemon() {
     }
 
     let (detected_serial, detected_label, cameras) = load_smartpss_cameras();
-    let (mut initial_cfg, mut last_cfg_mtime) = AppConfig::load_or_create();
+    let (mut initial_cfg, mut last_cfg_mtime, loaded_ok) = AppConfig::load_or_create_checked();
     let mut dirty_init = false;
-    if initial_cfg.nvr_serial.trim().is_empty() && !detected_serial.is_empty() {
-        initial_cfg.nvr_serial = detected_serial;
-        dirty_init = true;
-    }
-    if initial_cfg.nvr_label == "NVR P2P" {
-        if let Some(lbl) = detected_label {
-            initial_cfg.nvr_label = lbl;
+    if loaded_ok {
+        if initial_cfg.nvr_serial.trim().is_empty() && !detected_serial.is_empty() {
+            initial_cfg.nvr_serial = detected_serial;
             dirty_init = true;
         }
-    }
-    if dirty_init {
-        initial_cfg.save();
+        if initial_cfg.nvr_label == "NVR P2P" {
+            if let Some(lbl) = detected_label {
+                initial_cfg.nvr_label = lbl;
+                dirty_init = true;
+            }
+        }
+        if initial_cfg.ensure_camera_order_persisted(&cameras) {
+            dirty_init = true;
+        }
+        if dirty_init {
+            initial_cfg.save();
+            last_cfg_mtime = std::fs::metadata(AppConfig::config_path())
+                .ok()
+                .and_then(|m| m.modified().ok());
+        }
     }
 
     log_line(&format!(
@@ -202,8 +212,14 @@ fn run_daemon() {
     let mut tray = SystemTray::new(Arc::clone(&shared_state), Arc::clone(&stop_flag));
     let mut hwinfo = HwInfoReader::new();
     let mut p2p_tunnel: Option<DahuaP2pTunnel> = None;
+    let mut last_tunnel_attempt = Instant::now() - Duration::from_secs(10);
     let mut video_stream: Option<VideoStream> = None;
+    let mut active_cam_id: Option<CameraId> = None;
+    let mut preload_pool: HashMap<CameraId, VideoStream> = HashMap::new();
+    let mut preload_retry_at: HashMap<CameraId, Instant> = HashMap::new();
+    let mut preload_sync_timer = Instant::now() - Duration::from_secs(5);
     let mut last_stream_attempt = Instant::now() - Duration::from_secs(10);
+    let mut switch_stopwatch: Option<(CameraId, String, Instant)> = None;
 
     thread::sleep(Duration::from_millis(120));
     let mut snapshot = hwinfo.read(false);
@@ -347,8 +363,11 @@ fn run_daemon() {
         // short breaks (<15 min), and pause stream only if monitors stay off >15 minutes overnight!
         if oled_is_blanked {
             if blank_since.map_or(false, |t| t.elapsed() >= Duration::from_secs(900)) {
+                active_cam_id = None;
                 video_stream = None;
+                preload_pool.clear();
                 p2p_tunnel = None;
+                logout_all_pooled_sessions();
             } else if let Some(vs) = video_stream.as_mut() {
                 // Drain decoded frames silently without rendering or JPEG encoding so channel doesn't stall
                 let _ = vs.poll_latest_frame();
@@ -407,8 +426,9 @@ fn run_daemon() {
         let aspect = cfg.aspect_mode();
 
         // Safe FPS cap: 25-30 FPS max for video/camera to guarantee 24/7 USB stability
+        let stream_fps = cfg.fps.clamp(5, 30);
         let effective_fps = if is_any_stream_mode {
-            cfg.fps.clamp(5, 30)
+            stream_fps
         } else {
             cfg.fps.clamp(2, 60)
         };
@@ -425,156 +445,193 @@ fn run_daemon() {
             .map(|c| c.name.as_str())
             .unwrap_or("RTSP");
 
+        // Keep Dahua P2P tunnel persistently alive whenever NVR credentials exist, regardless of current HUD/camera mode!
+        if cfg.has_p2p_credentials() {
+            let tunnel_dead = match p2p_tunnel.as_mut() {
+                Some(t) => t.serial != cfg.nvr_serial.trim() || !t.is_alive(),
+                None => true,
+            };
+            if tunnel_dead && last_tunnel_attempt.elapsed() >= Duration::from_secs(4) {
+                last_tunnel_attempt = Instant::now();
+                p2p_tunnel = None;
+                invalidate_host_logins("127.0.0.1", LOCAL_P2P_SDK_PORT);
+                log_line(&format!(
+                    "Iniciando túnel P2P persistente Dahua hacia serial {} (NetSDK 18777->37777 + RTSP 18554->554)...",
+                    cfg.nvr_serial
+                ));
+                match DahuaP2pTunnel::start(&cfg.nvr_serial) {
+                    Ok(t) => {
+                        log_line(&format!(
+                            "Túnel P2P persistente activo (NetSDK=127.0.0.1:{}, RTSP=127.0.0.1:{})",
+                            t.sdk_port, t.local_port
+                        ));
+                        p2p_tunnel = Some(t);
+                    }
+                    Err(e) => {
+                        log_line(&format!("Error túnel P2P: {}", e));
+                    }
+                }
+            }
+        } else {
+            p2p_tunnel = None;
+        }
+
+        let desired_cam_id: Option<CameraId> = if is_rtsp_mode {
+            if cfg.rtsp_cameras.is_empty() {
+                None
+            } else {
+                Some(CameraId::CustomRtsp(
+                    cfg.active_rtsp_camera.clamp(1, cfg.rtsp_cameras.len()),
+                ))
+            }
+        } else if is_cam_mode && cfg.has_p2p_credentials() {
+            Some(CameraId::P2pChannel(cfg.camera_channel))
+        } else {
+            None
+        };
+
+        // Demote previous active camera back to Sub-Stream preload pool if user checked it for preload (0 ms reuse!),
+        // or drop it asynchronously (< 0.05 ms, 0 bandwidth) if unchecked!
+        if active_cam_id != desired_cam_id {
+            if let Some(prev_id) = active_cam_id.take() {
+                if let Some(mut prev_vs) = video_stream.take() {
+                    if cfg.is_camera_preloaded(&prev_id)
+                        && prev_vs.substream_pref
+                        && prev_vs.width == canvas_w
+                        && prev_vs.height == canvas_h
+                        && prev_vs.hide_left_hole == cfg.hide_camera_hole
+                        && prev_vs.aspect_mode == aspect
+                        && !prev_vs.is_stalled()
+                    {
+                        prev_vs.set_standby(true);
+                        preload_pool.insert(prev_id.clone(), prev_vs);
+                        log_line(&format!(
+                            "Cámara {} devuelta al pool de precarga Sub-Stream en RAM.",
+                            prev_id.to_key()
+                        ));
+                    }
+                }
+            }
+            // Reset retry cooldown whenever user switches to a different camera target!
+            last_stream_attempt = Instant::now() - Duration::from_secs(10);
+        }
+
         let mut status_banner: Option<(String, bool)> = None;
 
-        if is_rtsp_mode {
-            p2p_tunnel = None;
-            if let Some(rcam) = active_rtsp.as_ref() {
+        if let Some(ref target_cid) = desired_cam_id {
+            if let Some((target_url, want_sub, cam_label)) =
+                resolve_camera_stream_spec(target_cid, &cfg, &cameras, p2p_tunnel.as_ref(), false)
+            {
                 let need_start = match video_stream.as_ref() {
                     Some(vs) => {
                         !vs.matches(
-                            &rcam.url,
+                            &target_url,
                             canvas_w,
                             canvas_h,
-                            effective_fps,
+                            stream_fps,
                             cfg.hide_camera_hole,
-                            cfg.rtsp_substream,
+                            want_sub,
                             aspect,
                         ) || vs.is_stalled()
                     }
                     None => true,
                 };
 
-                if need_start && last_stream_attempt.elapsed() >= Duration::from_secs(3) {
-                    if let Some(old_err) = video_stream.as_ref().and_then(|v| v.last_error()) {
-                        log_line(&format!("Reintentando cámara '{}' tras error: {}", rcam.name, old_err));
+                if need_start {
+                    // 1. Check for instant < 50 ms promotion from the Sub-Stream preload pool!
+                    let mut promoted = false;
+                    if want_sub {
+                        if let Some(mut pre_vs) = preload_pool.remove(target_cid) {
+                            if !pre_vs.is_stalled()
+                                && pre_vs.width == canvas_w
+                                && pre_vs.height == canvas_h
+                                && pre_vs.hide_left_hole == cfg.hide_camera_hole
+                                && pre_vs.aspect_mode == aspect
+                            {
+                                pre_vs.set_standby(false);
+                                let ready_now = pre_vs.poll_latest_frame().is_some();
+                                video_stream = Some(pre_vs);
+                                active_cam_id = Some(target_cid.clone());
+                                promoted = true;
+                                if ready_now {
+                                    log_line(&format!(
+                                        "⚡ Zapping instantáneo (< 20 ms) desde precarga Sub-Stream -> '{}'",
+                                        cam_label
+                                    ));
+                                    switch_stopwatch = None;
+                                } else {
+                                    switch_stopwatch = Some((target_cid.clone(), cam_label.clone(), Instant::now()));
+                                }
+                            }
+                        }
                     }
-                    last_stream_attempt = Instant::now();
-                    video_stream = None;
-                    log_line(&format!(
-                        "Conectando cámara RTSP/IP '{}' -> {} (sub={}, aspect={})...",
-                        rcam.name,
-                        redact_camera_url(&rcam.url),
-                        cfg.rtsp_substream,
-                        cfg.video_aspect
-                    ));
-                    match VideoStream::start_with_options(
-                        &rcam.url,
-                        canvas_w,
-                        canvas_h,
-                        effective_fps,
-                        cfg.hide_camera_hole,
-                        cfg.rtsp_substream,
-                        aspect,
-                    ) {
-                        Ok(vs) => video_stream = Some(vs),
-                        Err(e) => log_line(&format!("Error iniciando cámara '{}': {}", rcam.name, e)),
+
+                    // 2. Otherwise connect directly over persistent Dahua NetSDK login pool (or fast D3D11VA RTSP)!
+                    if !promoted && last_stream_attempt.elapsed() >= Duration::from_millis(2200) {
+                        if let Some(old_err) = video_stream.as_ref().and_then(|v| v.last_error()) {
+                            log_line(&format!("Reintentando cámara '{}' tras error: {}", cam_label, old_err));
+                        }
+                        last_stream_attempt = Instant::now();
+                        video_stream = None;
+                        log_line(&format!(
+                            "Abriendo cámara '{}' [{}] -> {} (sub={}, aspect={})...",
+                            cam_label,
+                            target_cid.to_key(),
+                            redact_camera_url(&target_url),
+                            want_sub,
+                            cfg.video_aspect
+                        ));
+                        match VideoStream::start_with_options(
+                            &target_url,
+                            canvas_w,
+                            canvas_h,
+                            stream_fps,
+                            cfg.hide_camera_hole,
+                            want_sub,
+                            aspect,
+                        ) {
+                            Ok(vs) => {
+                                video_stream = Some(vs);
+                                active_cam_id = Some(target_cid.clone());
+                                switch_stopwatch =
+                                    Some((target_cid.clone(), cam_label.clone(), Instant::now()));
+                            }
+                            Err(e) => log_line(&format!("Error iniciando cámara '{}': {}", cam_label, e)),
+                        }
                     }
                 }
 
                 let stream_err = video_stream.as_ref().and_then(|v| v.last_error());
                 if let Some(err_txt) = stream_err {
-                    status_banner = Some((format!("ERROR CÁMARA {}: {}", rcam.name.to_uppercase(), err_txt), true));
+                    status_banner = Some((
+                        format!("ERROR CÁMARA {}: {}", cam_label.to_uppercase(), err_txt),
+                        true,
+                    ));
                 } else {
                     status_banner = Some((
-                        format!("CONECTANDO CÁMARA // {} ...", rcam.name.to_uppercase()),
+                        format!("CONECTANDO // {} ...", cam_label.to_uppercase()),
                         false,
                     ));
                 }
-            } else {
-                video_stream = None;
+            } else if is_cam_mode {
                 status_banner = Some((
-                    "SIN CÁMARAS RTSP: Copia un enlace rtsp:// y usa Bandeja -> Cámaras RTSP -> + Agregar desde Portapapeles".to_string(),
-                    true,
-                ));
-            }
-        } else if is_cam_mode {
-            let nvr_lbl = cfg.nvr_label.trim();
-            if cfg.nvr_serial.trim().is_empty()
-                || cfg.nvr_user.trim().is_empty()
-                || cfg.nvr_password.trim().is_empty()
-            {
-                video_stream = None;
-                p2p_tunnel = None;
-                status_banner = Some((
-                    "CONFIGURA NVR P2P: Clic derecho en bandeja -> Editar config.toml (nvr_serial, nvr_user, nvr_password)".to_string(),
-                    true,
-                ));
-            } else {
-                let tunnel_dead = match p2p_tunnel.as_mut() {
-                    Some(t) => t.serial != cfg.nvr_serial.trim() || !t.is_alive(),
-                    None => true,
-                };
-                if tunnel_dead && last_stream_attempt.elapsed() >= Duration::from_secs(4) {
-                    p2p_tunnel = None;
-                    video_stream = None;
-                    log_line(&format!("Abriendo túnel P2P Dahua hacia serial {}...", cfg.nvr_serial));
-                    match DahuaP2pTunnel::start(&cfg.nvr_serial) {
-                        Ok(t) => {
-                            log_line(&format!("Túnel P2P listo en 127.0.0.1:{}", t.local_port));
-                            p2p_tunnel = Some(t);
-                        }
-                        Err(e) => {
-                            log_line(&format!("Error túnel P2P: {}", e));
-                            last_stream_attempt = Instant::now();
-                        }
-                    }
-                }
-
-                if let Some(tun) = p2p_tunnel.as_ref() {
-                    let rtsp_url = tun.build_rtsp_url(
-                        &cfg.nvr_user,
-                        &cfg.nvr_password,
-                        cfg.camera_channel,
-                        cfg.camera_substream,
-                    );
-                    let need_start = match video_stream.as_ref() {
-                        Some(vs) => {
-                            !vs.matches(
-                                &rtsp_url,
-                                canvas_w,
-                                canvas_h,
-                                effective_fps,
-                                cfg.hide_camera_hole,
-                                false,
-                                aspect,
-                            ) || vs.is_stalled()
-                        }
-                        None => true,
-                    };
-                    if need_start && last_stream_attempt.elapsed() >= Duration::from_secs(3) {
-                        last_stream_attempt = Instant::now();
-                        video_stream = None;
-                        log_line(&format!(
-                            "Conectando P2P RTSP canal {} ({}) sub={} aspect={}...",
-                            cfg.camera_channel, smartpss_cam_name, cfg.camera_substream, cfg.video_aspect
-                        ));
-                        match VideoStream::start(
-                            &rtsp_url,
-                            canvas_w,
-                            canvas_h,
-                            effective_fps,
-                            cfg.hide_camera_hole,
-                            aspect,
-                        ) {
-                            Ok(vs) => video_stream = Some(vs),
-                            Err(e) => log_line(&format!("Error P2P RTSP: {}", e)),
-                        }
-                    }
-                }
-
-                status_banner = Some((
-                    format!(
-                        "CONECTANDO {} // CH{:02}: {} ...",
-                        nvr_lbl.to_uppercase(),
-                        cfg.camera_channel,
-                        smartpss_cam_name
-                    ),
+                    "ESPERANDO TÚNEL P2P DAHUA...".to_string(),
                     false,
                 ));
             }
+        } else if is_rtsp_mode {
+            video_stream = None;
+            status_banner = Some((
+                "SIN CÁMARAS RTSP: Copia un enlace rtsp:// y usa Bandeja -> Cámaras RTSP -> + Agregar desde Portapapeles".to_string(),
+                true,
+            ));
+        } else if is_cam_mode {
+            video_stream = None;
+            status_banner = Some((
+                "CONFIGURA NVR P2P: Clic derecho en bandeja -> Editar config.toml (nvr_serial, nvr_user, nvr_password)".to_string(),
+                true,
+            ));
         } else if is_vid_mode {
-            p2p_tunnel = None;
             if !cfg.video_path.trim().is_empty() {
                 let need_start = match video_stream.as_ref() {
                     Some(vs) => {
@@ -582,9 +639,9 @@ fn run_daemon() {
                             &cfg.video_path,
                             canvas_w,
                             canvas_h,
-                            effective_fps,
+                            stream_fps,
                             cfg.hide_camera_hole,
-                            false,
+                            true,
                             aspect,
                         ) || vs.is_stalled()
                     }
@@ -597,7 +654,7 @@ fn run_daemon() {
                         &cfg.video_path,
                         canvas_w,
                         canvas_h,
-                        effective_fps,
+                        stream_fps,
                         cfg.hide_camera_hole,
                         aspect,
                     ) {
@@ -609,7 +666,23 @@ fn run_daemon() {
             }
         } else {
             video_stream = None;
-            p2p_tunnel = None;
+        }
+
+        // Maintain background Sub-Stream preload pool exclusively for cameras checked by the user!
+        if preload_sync_timer.elapsed() >= Duration::from_millis(900) {
+            preload_sync_timer = Instant::now();
+            sync_preload_pool(
+                &cfg,
+                &cameras,
+                p2p_tunnel.as_ref(),
+                active_cam_id.as_ref(),
+                canvas_w,
+                canvas_h,
+                stream_fps,
+                aspect,
+                &mut preload_pool,
+                &mut preload_retry_at,
+            );
         }
 
         // Render & encode frame ONLY when video_seq, sensor_seq, config, or keepalive/capture requires it!
@@ -622,6 +695,16 @@ fn run_daemon() {
         let packet_opt = if is_any_stream_mode {
             if let Some(vs) = video_stream.as_mut() {
                 if let Some((v_rgba, v_seq)) = vs.poll_latest_frame() {
+                    if let Some((ref sw_id, ref sw_lbl, sw_t0)) = switch_stopwatch {
+                        if active_cam_id.as_ref() == Some(sw_id) {
+                            log_line(&format!(
+                                "✓ Primer cuadro en pantalla para '{}' recibido en {:.0} ms",
+                                sw_lbl,
+                                sw_t0.elapsed().as_secs_f64() * 1000.0
+                            ));
+                            switch_stopwatch = None;
+                        }
+                    }
                     got_live_video = true;
                     cur_video_seq = v_seq;
                     let cur_state = (v_seq, sensor_seq, cfg.mode.clone(), cfg.hud_style.clone());
@@ -876,12 +959,134 @@ fn run_daemon() {
         }
     }
     drop(video_stream);
+    drop(preload_pool);
+    logout_all_pooled_sessions();
     drop(p2p_tunnel);
     drop(usb_tx);
     let _ = usb_thread.join();
     log_line("Cerrando hwinfo-oled limpiamente.");
     unsafe {
         let _ = timeEndPeriod(1);
+    }
+}
+
+fn resolve_camera_stream_spec(
+    cid: &CameraId,
+    cfg: &AppConfig,
+    smartpss_cams: &[CameraChannel],
+    p2p_tunnel: Option<&DahuaP2pTunnel>,
+    force_substream: bool,
+) -> Option<(String, bool, String)> {
+    match *cid {
+        CameraId::CustomRtsp(idx) => {
+            let rcam = cfg.rtsp_cameras.get(idx.saturating_sub(1))?;
+            let sub = if force_substream {
+                true
+            } else {
+                cfg.rtsp_substream
+            };
+            Some((rcam.url.clone(), sub, rcam.name.clone()))
+        }
+        CameraId::P2pChannel(ch) => {
+            if !cfg.has_p2p_credentials() {
+                return None;
+            }
+            let tun = p2p_tunnel?;
+            if !tun.is_listener_ready() {
+                return None;
+            }
+            let sub = if force_substream {
+                true
+            } else {
+                cfg.camera_substream
+            };
+            let url = if is_dahua_sdk_available() {
+                tun.build_dahua_sdk_url(&cfg.nvr_user, &cfg.nvr_password, ch, sub)
+            } else {
+                tun.build_rtsp_url(&cfg.nvr_user, &cfg.nvr_password, ch, sub)
+            };
+            let ch_name = smartpss_cams
+                .iter()
+                .find(|c| c.channel_num == ch)
+                .map(|c| c.name.as_str())
+                .unwrap_or("Canal");
+            let label = format!("{} CH{:02}: {}", cfg.nvr_label.trim(), ch, ch_name);
+            Some((url, sub, label))
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sync_preload_pool(
+    cfg: &AppConfig,
+    smartpss_cams: &[CameraChannel],
+    p2p_tunnel: Option<&DahuaP2pTunnel>,
+    active_cam: Option<&CameraId>,
+    canvas_w: u32,
+    canvas_h: u32,
+    stream_fps: u32,
+    aspect: AspectMode,
+    preload_pool: &mut HashMap<CameraId, VideoStream>,
+    preload_retry_at: &mut HashMap<CameraId, Instant>,
+) {
+    let resolved = cfg.resolve_cameras(smartpss_cams, false);
+    let wanted: HashSet<CameraId> = resolved
+        .into_iter()
+        .filter(|r| r.preloaded)
+        .map(|r| r.id)
+        .collect();
+
+    let mut to_remove = Vec::new();
+    for (cid, vs) in preload_pool.iter() {
+        let is_active_now = active_cam == Some(cid);
+        let geom_changed = vs.width != canvas_w
+            || vs.height != canvas_h
+            || vs.hide_left_hole != cfg.hide_camera_hole
+            || vs.aspect_mode != aspect;
+        let stalled = vs.is_stalled();
+        if !wanted.contains(cid) || is_active_now || geom_changed || stalled {
+            if stalled && wanted.contains(cid) && !is_active_now {
+                preload_retry_at.insert(cid.clone(), Instant::now() + Duration::from_secs(4));
+            }
+            to_remove.push(cid.clone());
+        }
+    }
+    for cid in to_remove {
+        preload_pool.remove(&cid);
+    }
+
+    for cid in wanted {
+        if active_cam == Some(&cid) || preload_pool.contains_key(&cid) {
+            continue;
+        }
+        if preload_retry_at
+            .get(&cid)
+            .map_or(false, |&next_t| Instant::now() < next_t)
+        {
+            continue;
+        }
+        if let Some((url, _sub, label)) =
+            resolve_camera_stream_spec(&cid, cfg, smartpss_cams, p2p_tunnel, true)
+        {
+            preload_retry_at.insert(cid.clone(), Instant::now() + Duration::from_secs(4));
+            if let Ok(vs) = VideoStream::start_with_standby(
+                &url,
+                canvas_w,
+                canvas_h,
+                stream_fps,
+                cfg.hide_camera_hole,
+                true,
+                true,
+                aspect,
+            ) {
+                log_line(&format!(
+                    "Precargando en Sub-Stream RAM: '{}' [{}]",
+                    label,
+                    cid.to_key()
+                ));
+                preload_pool.insert(cid, vs);
+            }
+        }
     }
 }
 

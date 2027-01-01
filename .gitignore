@@ -7,6 +7,8 @@
 
 # Configuración local privada del usuario (NUNCA subir credenciales reales)
 /config.toml
+/config.toml.bak
+/config.toml.tmp
 
 # Logs, volcados y capturas locales
 *.log

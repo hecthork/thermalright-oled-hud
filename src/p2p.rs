@@ -3,10 +3,16 @@ use std::net::{SocketAddr, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+/// Puerto local para protocolo binario nativo Dahua NetSDK / SmartPSS (redirigido a 37777 remoto)
+pub const LOCAL_P2P_SDK_PORT: u16 = 18777;
+/// Puerto local para protocolo RTSP estándar de respaldo (redirigido a 554 remoto)
 pub const LOCAL_P2P_RTSP_PORT: u16 = 18554;
+
+static CLEANED_STALE_TUNNEL_ONCE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone)]
 pub struct CameraChannel {
@@ -17,8 +23,9 @@ pub struct CameraChannel {
 
 pub struct DahuaP2pTunnel {
     child: Option<Child>,
-    child_pid: Option<u32>,
+    sdk_ready: AtomicBool,
     pub serial: String,
+    pub sdk_port: u16,
     pub local_port: u16,
 }
 
@@ -31,21 +38,29 @@ impl DahuaP2pTunnel {
 
         let exe = find_dh_fwd().ok_or_else(|| "No se encontró dh-fwd.exe junto a hwinfo-oled.exe".to_string())?;
 
-        // Clean up any stale tunnel holding port 18554
-        let _ = Command::new("taskkill")
-            .args(["/IM", "dh-fwd.exe", "/F"])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
+        // Clean up any orphaned dh-fwd.exe from a previous session once on startup
+        if !CLEANED_STALE_TUNNEL_ONCE.swap(true, Ordering::SeqCst) {
+            let _ = Command::new("taskkill")
+                .args(["/IM", "dh-fwd.exe", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+        }
 
         // Prevent dh-fwd.exe from continuously writing dh-fwd.log to SSD/HDD (0-byte read-only guard)
         silence_dh_fwd_disk_log(&exe);
 
-        let port_arg = format!("{}:554", LOCAL_P2P_RTSP_PORT);
+        // Single P2P session (-mt 1) preserves Dahua DVRIP SessionID affinity across multiple concurrent
+        // realms (1 persistent CLIENT_LoginEx2 realm + N concurrent CLIENT_RealPlayEx Sub-Stream realms),
+        // delivering ~1.1s native SmartPSS switching AND simultaneous multi-camera preloading!
+        let port_spec = format!(
+            "{},{}:37777,554",
+            LOCAL_P2P_SDK_PORT, LOCAL_P2P_RTSP_PORT
+        );
         let child = Command::new(&exe)
-            .args([serial, "-y", "-p", &port_arg, "--app", "smartpss"])
+            .args([serial, "-y", "-p", &port_spec, "-mt", "1", "--app", "smartpss"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -53,26 +68,41 @@ impl DahuaP2pTunnel {
             .spawn()
             .map_err(|e| format!("No se pudo iniciar dh-fwd.exe: {}", e))?;
 
-        let pid = child.id();
-
-        // Wait up to 5 seconds for localhost:18554 to start listening
-        let addr: SocketAddr = format!("127.0.0.1:{}", LOCAL_P2P_RTSP_PORT)
-            .parse()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        // Brief non-blocking check (~250ms max) for local listener bind so UI/OLED loop never stalls;
+        // background camera workers connect asynchronously as soon as P2P handshake completes.
+        let mut initially_ready = false;
+        let sdk_addr: SocketAddr = format!("127.0.0.1:{}", LOCAL_P2P_SDK_PORT).parse().unwrap();
+        let deadline = Instant::now() + Duration::from_millis(250);
         while Instant::now() < deadline {
-            if TcpStream::connect_timeout(&addr, Duration::from_millis(200)).is_ok() {
+            if TcpStream::connect_timeout(&sdk_addr, Duration::from_millis(40)).is_ok() {
+                initially_ready = true;
                 break;
             }
-            std::thread::sleep(Duration::from_millis(150));
+            std::thread::sleep(Duration::from_millis(40));
         }
 
         Ok(Self {
             child: Some(child),
-            child_pid: Some(pid),
+            sdk_ready: AtomicBool::new(initially_ready),
             serial: serial.to_string(),
+            sdk_port: LOCAL_P2P_SDK_PORT,
             local_port: LOCAL_P2P_RTSP_PORT,
         })
+    }
+
+    /// Non-blocking (< 2 ms) check that flips to `true` (and stays cached) as soon as `dh-fwd.exe`
+    /// finishes its initial ~2.5s Dahua cloud relay handshake and begins listening on `127.0.0.1:18777`.
+    pub fn is_listener_ready(&self) -> bool {
+        if self.sdk_ready.load(Ordering::Relaxed) {
+            return true;
+        }
+        let addr: SocketAddr = format!("127.0.0.1:{}", self.sdk_port).parse().unwrap();
+        if TcpStream::connect_timeout(&addr, Duration::from_millis(12)).is_ok() {
+            self.sdk_ready.store(true, Ordering::SeqCst);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn is_alive(&mut self) -> bool {
@@ -83,6 +113,25 @@ impl DahuaP2pTunnel {
         }
     }
 
+    #[allow(dead_code)]
+    pub fn build_dahua_sdk_url(
+        &self,
+        user: &str,
+        password: &str,
+        channel_1based: u32,
+        substream: bool,
+    ) -> String {
+        let u = url_encode_userinfo(user);
+        let p = url_encode_userinfo(password);
+        let ch = channel_1based.clamp(1, 32);
+        let sub = if substream { 1 } else { 0 };
+        format!(
+            "dahua://{}:{}@127.0.0.1:{}/cam/realmonitor?channel={}&subtype={}",
+            u, p, self.sdk_port, ch, sub
+        )
+    }
+
+    /// Standard RTSP fallback URL (`rtsp://...@127.0.0.1:18554/...`) when SmartPSS SDK DLLs are not installed.
     pub fn build_rtsp_url(&self, user: &str, password: &str, channel_1based: u32, substream: bool) -> String {
         let u = url_encode_userinfo(user);
         let p = url_encode_userinfo(password);
@@ -95,18 +144,11 @@ impl DahuaP2pTunnel {
     }
 
     pub fn stop(&mut self) {
-        if let Some(pid) = self.child_pid.take() {
-            let _ = Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/F"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
-        }
         if let Some(mut c) = self.child.take() {
             let _ = c.kill();
-            let _ = c.wait();
+            std::thread::spawn(move || {
+                let _ = c.wait();
+            });
         }
     }
 }

@@ -15,7 +15,9 @@ hud_style = "hud4"
 
 # --- CUSTOM RTSP / IP CAMERAS ---
 active_rtsp_camera = 1
-rtsp_substream = false
+# Sub-Stream is ALWAYS enabled by default for instant switching and smooth remote bandwidth
+# (set to false manually only if you explicitly want Main Stream HD)
+rtsp_substream = true
 
 # --- OPTIONAL DAHUA P2P / SMARTPSS NVR CONNECTION ---
 # Enter your own NVR/DVR label, P2P serial number, username, and password
@@ -38,6 +40,13 @@ rotation = 0
 brightness = 80
 jpeg_quality = 78
 anti_burn_in = true
+
+# --- CAMERA SWITCHING ORDER & INSTANT SUB-STREAM PRELOAD ---
+# Manage visually via System Tray -> "Camera Order & Preload (Ctrl+Alt+Arrows)..."
+# Example camera IDs: "p2p:1" (NVR CH01), "rtsp:1" (Custom RTSP #1)
+camera_order = []
+preloaded_cameras = []
+disabled_cameras = []
 
 # --- CUSTOM RTSP / IP CAMERA LIST (EMPTY BY DEFAULT) ---
 # Quickly add cameras by copying any rtsp:// link (Ctrl+C), right-clicking the system tray icon

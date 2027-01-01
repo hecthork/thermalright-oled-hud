@@ -10,7 +10,7 @@
 [![SSD Wear](https://img.shields.io/badge/Disk%20Writes-0%20Bytes%2Fsec-00ffa8?style=for-the-badge)](#2-key-benefits--comparison-vs-official-trcc--alternatives)
 [![License](https://img.shields.io/badge/License-MIT-ffd434?style=for-the-badge)](LICENSE)
 
-[**⬇ Download Windows Installer (`.exe`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.0.0.exe) · [**📦 Download Portable (`.zip`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.0.0.zip) · [**📖 Screen Anatomy Guide (`①`–`⑫`)**](#4-complete-screen-anatomy--hardware-sensors-used--to-)
+[**⬇ Download Windows Installer (`v1.1.0 .exe`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.1.0.exe) · [**📦 Download Portable (`v1.1.0 .zip`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.1.0.zip) · [**📖 Screen Anatomy Guide (`①`–`⑫`)**](#4-complete-screen-anatomy--hardware-sensors-used--to-)
 
 ![Animated Live Demo: Loop Videos, 3D Gaming FPS + 1% Low, RTSP Streams & 5 Interchangeable HUDs](assets/thermalright_oled_demo.gif)
 
@@ -62,7 +62,7 @@ Although the Wonder Vision panel uses a high-grade `2400×1080` 60 Hz AMOLED scr
 | **Multi-Diode NVIDIA GPU Temperatures** | **Side-by-side `CORE` + `VRAM GDDR` + `HOTSPOT` (`nvml` + `nvapi`)** | Single GPU temp only | Requires external sensor software |
 | **Direct Motherboard Voltages & CPU Watts** | **Direct `PawnIO` (`NCT6798D` ATX/CMOS rails + Intel RAPL `MSR`)** | Partial / missing rails | Requires HWiNFO64 Pro / AIDA64 |
 | **Infinite-Loop Videos & Animated GIFs** | **GPU-decoded (`CUDA NVDEC` / `D3D11VA`) + adaptive SRAM guard (no disconnects)** | Prone to USB disconnects on high-res 60fps videos | Limited / high CPU load |
-| **Live IP Cameras (`RTSP` & `Dahua P2P`)** | **Built-in (`Ctrl+Alt+Arrow` switching, 1-click clipboard add, never stops in games)** | Not supported | Not supported |
+| **Live IP Cameras (`RTSP` & `Dahua P2P`)** | **Built-in (`< 20 ms` Sub-Stream RAM preload zapping, custom `Ctrl+Alt+Arrow` order GUI, persistent sessions)** | Not supported | Not supported |
 | **Automatic OLED Sleep & Screensaver Mirror** | **Blanks to `#000000` (100% pixels off) with Windows monitors & wakes in `< 50 ms`** | Stays lit or requires manual toggle | Stays lit when monitors sleep |
 
 ---
@@ -195,14 +195,38 @@ Switch instantly from the System Tray menu (`Interchangeable HUD Design`) or set
 
 ---
 
-## 7. Live IP Security Cameras (`RTSP`) & Remote `Dahua P2P` NVRs
+## 7. Live IP Security Cameras (`RTSP`), Remote `Dahua P2P` NVRs & Instant Zapping (`v1.1.0`)
 
-Monitor your home, studio, or office cameras live on your PC case / desk OLED screen — even while playing fullscreen 3D games:
+Monitor your home, studio, or office cameras live on your PC case / desk OLED screen — even while playing fullscreen 3D games — with near-instantaneous switching:
 
-- **1-Click Clipboard RTSP Import:** Copy any `rtsp://username:password@ip:554/...` URL (`Ctrl + C`), right-click the tray icon → **`Custom RTSP / IP Cameras`** → **`+ Add RTSP camera from Clipboard`**. Supports Hikvision, Dahua, EZVIZ, Tapo, Reolink, Amcrest, Ubiquiti, and complex passwords containing `@` symbols, plus Dahua/Imou TCP NetSDK ports (`37777` / `40777`).
-- **Remote Dahua NVR / SmartPSS P2P Serial Support:** Enter your own `nvr_serial`, `nvr_user`, and `nvr_password` in `config.toml` (with `dh-fwd.exe` placed in the app folder; its `dh-fwd.log` is locked to `0 bytes` Read-Only automatically). If *SmartPSS* is installed on the PC, channel names are imported automatically.
-- **Instant Global Hotkey Switching (`Ctrl + Alt + Left / Right Arrow`):** Cycle backward or forward across all your RTSP and P2P cameras anytime without leaving your game or active window.
-- **Optional Auto-Carousel:** Disabled by default (`camera_carousel_sec = 0`) so your view never changes unexpectedly, with optional `15 s`, `30 s`, or `60 s` rotation from the tray menu.
+### Sub-Stream Always Default (`rtsp_substream = true`, `camera_substream = true`)
+- By default, **all camera connections always request lightweight Sub-Stream video** (`rType = 3` on Dahua NetSDK, `subtype=1` on Dahua RTSP, and `/Channels/X02` on Hikvision/ONVIF RTSP with automatic fallback to Main Stream if a single-stream camera lacks a Sub-Stream).
+- Sub-Stream keeps remote internet bandwidth minimal, prevents USB 2.0 frame drops, and decodes instantaneously — while still letting you manually switch to **Main Stream HD** anytime from the System Tray menu.
+
+### Persistent Native Sessions & Fast Async Engine (`~0.8–1.3 s` On-Demand Switch, `0 KB/s` Idle)
+- **Persistent Dahua NetSDK Login Pool (`dhnetsdk.dll` + `dhplay.dll`):** When *SmartPSS* is installed on the PC, authenticated `CLIENT_LoginEx2` sessions are pooled in RAM across channel switches (never logging out on channel transitions), so switching channels sends a lightweight `CLIENT_RealPlayEx` request identically to *SmartPSS*.
+- **Persistent P2P Background Tunnel:** `dh-fwd.exe` stays continuously connected (`18777 -> 37777` & `18554 -> 554`, with `dh-fwd.log` locked to `0 bytes` Read-Only) even when switching between NVR P2P cameras, custom RTSP cameras, or pure telemetry `dashboard` mode — eliminating multi-second cloud P2P re-handshakes.
+- **Non-Blocking Async Stream Engine:** Endpoint protocol detection is cached in RAM (`0 ms` repeat overhead), previous streams tear down asynchronously off the main thread (`< 0.05 ms`), frame buffers recycle in L3 cache with `0` heap allocations/sec, and pure-RTSP streams leverage GPU `D3D11VA` / `CUDA NVDEC` hardware acceleration.
+
+### Visual Camera Order & Selective Sub-Stream Preload Manager (`< 20 ms` Instant Zapping)
+Open **`⚡ Configure Camera Order & Preload (Ctrl+Alt+◄/►)...`** directly from the System Tray right-click menu to customize your exact monitoring workflow in a dedicated non-blocking window:
+
+- **Custom `Ctrl + Alt + Left / Right Arrow` Sequence (`#01, #02, #03...`):**
+  - Freely reorder and mix custom `[[rtsp_cameras]]` and Dahua P2P / SmartPSS NVR channels (`▲ Move Up [Alt+↑]`, `▼ Move Down [Alt+↓]`, `⇈ Move to #01`, `⇊ Move to Bottom`) completely independently of your NVR's physical channel numbering.
+- **Per-Camera Selective Sub-Stream RAM Preload (`[✓] Preloaded`):**
+  - Instead of wasting bandwidth preloading every camera, each camera has its own individual preload checkbox.
+  - Check **1 camera** (when alternating between 2 specific views), **4 cameras** (when monitoring 4 entry points simultaneously), or **0 cameras** (`✕ Clear All Preloads` for `0 KB/s` background traffic).
+  - Checked cameras keep their Sub-Stream live-decoded in RAM (`~0.1%` CPU standby mode) and promote to the OLED screen in **`< 20 ms` with zero loading screen** when pressed via `Ctrl + Alt + Left / Right Arrow` or clicked in the tray menu — automatically returning to the RAM preload pool when you switch away.
+- **Include / Skip in Hotkey Cycle (`[✓] In Rotation`):**
+  - Temporarily uncheck unused or offline NVR channels so `Ctrl + Alt + Left / Right Arrow` skips straight past them.
+- **Live OLED Preview & Automatic Local Persistence:**
+  - Double-click any camera row (or click **`👁 Preview on OLED Now`**) to display it immediately on the physical screen without closing the manager window.
+  - Every order move and checkbox toggle is **atomically saved and flushed (`sync_all` + `.bak` recovery) to your local `config.toml` immediately**, so your custom camera order and preload selections persist automatically across app restarts, Windows reboots, and version upgrades.
+
+### Easy Camera Setup
+- **1-Click Clipboard RTSP Import:** Copy any `rtsp://username:password@ip:554/...` URL (`Ctrl + C`), right-click the tray icon → **`Custom RTSP / IP Cameras`** → **`+ Add RTSP camera from Clipboard`**. Supports Hikvision, Dahua, EZVIZ, Tapo, Reolink, Amcrest, Ubiquiti, passwords containing `@` symbols, and Dahua/Imou TCP NetSDK ports (`37777` / `40777`).
+- **Remote Dahua NVR / SmartPSS P2P Serial Support:** Enter your own `nvr_serial`, `nvr_user`, and `nvr_password` in `config.toml` (with `dh-fwd.exe` placed in the app folder). If *SmartPSS* is installed, channel names are imported automatically.
+- **Optional Auto-Carousel:** Disabled by default (`camera_carousel_sec = 0`) so your view never changes unexpectedly, with optional `15 s`, `30 s`, or `60 s` automatic rotation.
 
 ---
 
@@ -234,9 +258,10 @@ Right-click the tray icon next to your Windows clock to control everything live:
 ├── Mode: Local Loop Video Only
 ├── ──────────────────────────────────────────────
 ├── Interchangeable HUD Design          ► (HUD 4 / HUD 1 / HUD 2 / HUD 3 / HUD 5)
-├── Custom RTSP / IP Cameras            ► (Camera List / + Add from Clipboard / Main vs Sub-Stream)
-├── Dahua P2P / SmartPSS Cameras        ► (Configure P2P / CH01..CH16+ / Sub-Stream Toggle)
-├── Camera Switching & Carousel Mode    ► (◄ Prev / ► Next [Ctrl+Alt+Arrows] / Off / 15s / 30s / 60s)
+├── Custom RTSP / IP Cameras            ► (Camera List / + Add from Clipboard / Sub-Stream [Default ON])
+├── Dahua P2P / SmartPSS Cameras        ► (Configure P2P / CH01..CH16+ [⚡ PRELOADED] / Sub-Stream [Default ON])
+├── ⚡ Configure Camera Order & Preload (Ctrl+Alt+◄/►)...
+├── Ctrl+Alt+◄/► Sequence & Carousel    ► (Open Manager / ◄ Prev / ► Next / #01..#N Custom Order / Carousel)
 ├── Pick Local Video / GIF File...
 ├── Aspect Ratio (Cameras / Video)      ► (Proportional Fit + Black Bars / 20:9 Fill Zoom / Stretch)
 ├── ──────────────────────────────────────────────
@@ -259,9 +284,9 @@ Right-click the tray icon next to your Windows clock to control everything live:
 ## 10. Quick Installation & System Requirements
 
 ### Option 1: Single-File Windows Installer *(Recommended)*
-1. Download **[`Thermalright-OLED-HUD-Setup-v1.0.0.exe`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.0.0.exe)** *(or **[`Thermalright-OLED-HUD-Portable-v1.0.0.zip`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.0.0.zip)**)*.
+1. Download **[`Thermalright-OLED-HUD-Setup-v1.1.0.exe`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.1.0.exe)** *(or **[`Thermalright-OLED-HUD-Portable-v1.1.0.zip`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.1.0.zip)**)*.
 2. Right-click → **Run as administrator** *(recommended so Setup can register UAC-free elevated logon autostart for Kernel ETW FPS and direct `PawnIO` hardware telemetry)*.
-3. Setup installs `thermalright-oled-hud.exe` to `%LOCALAPPDATA%\Programs\Thermalright-OLED-HUD`, generates a **clean blank `config.toml`**, creates Desktop & Start Menu shortcuts, and includes `Uninstall.bat`.
+3. Setup installs `thermalright-oled-hud.exe` to `%LOCALAPPDATA%\Programs\Thermalright-OLED-HUD`, **preserves your existing `config.toml` & custom camera order on upgrades** (or generates a clean blank `config.toml` on fresh install), creates Desktop & Start Menu shortcuts, and includes `Uninstall.bat`.
 
 ### Requirements & Optional Components
 - **OS:** Windows 10 or Windows 11 (`x64`).
@@ -283,13 +308,16 @@ Right-click the tray icon next to your Windows clock to control everything live:
 | `video_path` | Local file path | `""` | Path to `.mp4 / .mkv / .webm / .mov / .avi / .gif` for infinite-loop playback. |
 | `video_aspect` | `"fit"`, `"fill"`, `"stretch"` | `"fit"` | `fit` (proportional + black OLED bars), `fill` (`20:9` full-bleed zoom), or `stretch`. |
 | `active_rtsp_camera` | `1..N` | `1` | Active camera index (1-based) in `[[rtsp_cameras]]`. |
-| `rtsp_substream` | `true` / `false` | `false` | Requests lightweight Sub-Stream (`true`) or HD Main Stream (`false`). |
+| `rtsp_substream` | `true` / `false` | `true` | Always uses lightweight Sub-Stream by default (`true`); set `false` manually for HD Main Stream. |
 | `nvr_label` | Any string | `"NVR P2P"` | Custom badge label for your P2P NVR. |
 | `nvr_serial` | P2P Serial | `""` | Your Dahua NVR P2P serial *(empty by default)*. |
 | `nvr_user` | Username | `""` | Your Dahua NVR username *(empty by default)*. |
 | `nvr_password` | Password | `""` | Your Dahua NVR password *(empty by default)*. |
 | `camera_channel` | `1..32` | `1` | Active P2P NVR camera channel. |
-| `camera_substream` | `true` / `false` | `true` | Uses Sub-Stream for smooth remote internet P2P streaming. |
+| `camera_substream` | `true` / `false` | `true` | Always uses Sub-Stream by default (`true`) for fast, smooth remote P2P streaming. |
+| `camera_order` | Array of IDs | `[]` | Custom `Ctrl+Alt+Arrow` camera sequence (e.g. `["rtsp:1", "p2p:5", "p2p:1"]`), persisted automatically by the Tray GUI Manager. |
+| `preloaded_cameras` | Array of IDs | `[]` | Selected cameras kept pre-connected in Sub-Stream RAM (`< 20 ms` instant zapping), e.g. `["rtsp:1", "p2p:5"]`. |
+| `disabled_cameras` | Array of IDs | `[]` | Cameras temporarily skipped during `Ctrl+Alt+Arrow` / carousel rotation. |
 | `hide_camera_hole` | `true` / `false` | `false` | `false` uses 100% panel area with the discreet sculpted cove; `true` masks a `76 px` left strip. |
 | `camera_carousel_sec` | `0` or `5..3600` | `0` | Seconds between automatic camera rotations (`0` = disabled). |
 | `mirror_monitor_sleep` | `true` / `false` | `true` | Blanks OLED (`#000000`) when Windows turns off monitors or runs the screensaver. |

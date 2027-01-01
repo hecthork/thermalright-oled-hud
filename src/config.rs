@@ -1,7 +1,11 @@
+use crate::p2p::CameraChannel;
 use serde::{Deserialize, Serialize};
-use std::fs;
+use std::collections::HashSet;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::PathBuf;
-use std::time::SystemTime;
+use std::thread;
+use std::time::{Duration, SystemTime};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AspectMode {
@@ -44,7 +48,7 @@ pub struct AppConfig {
     pub hud_style: String,
     /// Índice (1..N) de la cámara activa dentro de [[rtsp_cameras]]
     pub active_rtsp_camera: usize,
-    /// false = Main Stream HD (1080p nítido), true = Sub-Stream ligero en cámaras RTSP/Dahua
+    /// true = Sub-Stream ligero por defecto siempre (cambiar manualmente a false solo para Main Stream HD)
     pub rtsp_substream: bool,
     /// Etiqueta visible para el grabador P2P / SmartPSS (ej. "NVR P2P", "OFICINA", "CASA")
     pub nvr_label: String,
@@ -56,7 +60,7 @@ pub struct AppConfig {
     pub nvr_password: String,
     /// Canal de cámara activo en el grabador P2P (1 a 32)
     pub camera_channel: u32,
-    /// true = Sub-Stream (fluido por Internet remoto, 15-25 FPS), false = Main Stream HD
+    /// true = Sub-Stream ligero por defecto siempre (cambiar manualmente a false solo para Main Stream HD)
     pub camera_substream: bool,
     /// Relación de aspecto de cámaras/video: "fit" (proporcional con barras negras), "fill" (zoom/recorte), "stretch" (estirar)
     pub video_aspect: String,
@@ -78,6 +82,12 @@ pub struct AppConfig {
     pub jpeg_quality: u8,
     /// Desplazamiento sutil de píxeles (±3 px) cada 2 minutos en modo dashboard
     pub anti_burn_in: bool,
+    /// Orden personalizado de cámaras al pulsar Ctrl+Alt+Flecha Izq/Der (ej. ["rtsp:1", "p2p:5", "p2p:1"])
+    pub camera_order: Vec<String>,
+    /// Cámaras que se mantienen preconectadas en Sub-Stream en RAM para cambio instantáneo (< 50 ms)
+    pub preloaded_cameras: Vec<String>,
+    /// Cámaras omitidas temporalmente de la rotación Ctrl+Alt+Flecha Izq/Der
+    pub disabled_cameras: Vec<String>,
     /// Lista de cámaras RTSP / IP personalizadas (puedes agregar tantas bloques [[rtsp_cameras]] como quieras)
     pub rtsp_cameras: Vec<CustomCamera>,
 }
@@ -88,7 +98,7 @@ impl Default for AppConfig {
             mode: "dashboard".to_string(),
             hud_style: "hud4".to_string(),
             active_rtsp_camera: 1,
-            rtsp_substream: false,
+            rtsp_substream: true,
             nvr_label: "NVR P2P".to_string(),
             nvr_serial: String::new(),
             nvr_user: String::new(),
@@ -105,6 +115,9 @@ impl Default for AppConfig {
             brightness: 80,
             jpeg_quality: 78,
             anti_burn_in: true,
+            camera_order: Vec::new(),
+            preloaded_cameras: Vec::new(),
+            disabled_cameras: Vec::new(),
             rtsp_cameras: Vec::new(),
         }
     }
@@ -118,19 +131,66 @@ impl AppConfig {
             .unwrap_or_else(|| PathBuf::from("config.toml"))
     }
 
+    pub fn backup_path() -> PathBuf {
+        Self::config_path().with_file_name("config.toml.bak")
+    }
+
     pub fn load_or_create() -> (Self, Option<SystemTime>) {
+        let (cfg, mtime, _) = Self::load_or_create_checked();
+        (cfg, mtime)
+    }
+
+    /// Loads `config.toml` with transient lock retries and `.bak` recovery so user camera order
+    /// and credentials are NEVER lost across restarts, upgrades, or sudden shutdowns.
+    pub fn load_or_create_checked() -> (Self, Option<SystemTime>, bool) {
         let path = Self::config_path();
         if !path.exists() {
-            let def = Self::default();
-            def.save();
+            let bak = Self::backup_path();
+            if bak.exists() {
+                let _ = fs::copy(&bak, &path);
+            } else {
+                let def = Self::default();
+                def.save();
+            }
         }
-        let cfg = fs::read_to_string(&path)
-            .ok()
-            .and_then(|s| toml::from_str::<AppConfig>(&s).ok())
-            .unwrap_or_default()
-            .sanitized();
+
+        let mut parsed_opt: Option<AppConfig> = None;
+        for attempt in 0..4 {
+            if let Ok(txt) = fs::read_to_string(&path) {
+                if !txt.trim().is_empty() {
+                    if let Ok(c) = toml::from_str::<AppConfig>(&txt) {
+                        parsed_opt = Some(c.sanitized());
+                        break;
+                    }
+                }
+            }
+            if attempt < 3 {
+                thread::sleep(Duration::from_millis(25));
+            }
+        }
+
+        // Recover from .bak if main config.toml was ever interrupted mid-write by a power loss
+        if parsed_opt.is_none() {
+            let bak = Self::backup_path();
+            if let Ok(bak_txt) = fs::read_to_string(&bak) {
+                if let Ok(c) = toml::from_str::<AppConfig>(&bak_txt) {
+                    let clean = c.sanitized();
+                    clean.save();
+                    parsed_opt = Some(clean);
+                }
+            }
+        }
+
+        let loaded_ok = parsed_opt.is_some();
+        if loaded_ok {
+            let bak = Self::backup_path();
+            if !bak.exists() {
+                let _ = fs::copy(&path, &bak);
+            }
+        }
+        let cfg = parsed_opt.unwrap_or_else(|| Self::default().sanitized());
         let mtime = fs::metadata(&path).ok().and_then(|m| m.modified().ok());
-        (cfg, mtime)
+        (cfg, mtime, loaded_ok)
     }
 
     pub fn try_reload_if_changed(&mut self, last_mtime: &mut Option<SystemTime>) -> bool {
@@ -143,16 +203,25 @@ impl AppConfig {
         };
         if Some(mtime) != *last_mtime {
             *last_mtime = Some(mtime);
-            if let Ok(txt) = fs::read_to_string(&path) {
-                if let Ok(parsed) = toml::from_str::<AppConfig>(&txt) {
-                    *self = parsed.sanitized();
-                    return true;
+            for attempt in 0..3 {
+                if let Ok(txt) = fs::read_to_string(&path) {
+                    if !txt.trim().is_empty() {
+                        if let Ok(parsed) = toml::from_str::<AppConfig>(&txt) {
+                            *self = parsed.sanitized();
+                            return true;
+                        }
+                    }
+                }
+                if attempt < 2 {
+                    thread::sleep(Duration::from_millis(15));
                 }
             }
         }
         false
     }
 
+    /// Atomically writes and flushes (`sync_all`) `config.toml` + backup `config.toml.bak` to disk
+    /// so custom camera order and preload selections survive process restarts and sudden power-offs.
     pub fn save(&self) {
         let c = self.clone().sanitized();
         if let Ok(toml_body) = toml::to_string_pretty(&c) {
@@ -164,8 +233,60 @@ impl AppConfig {
                           #             -> \"Cámaras RTSP / IP\" -> \"+ Agregar cámara RTSP desde el Portapapeles\".\n\
                           #   Opción 2: Duplica un bloque [[rtsp_cameras]] al final de este archivo con 'name' y 'url' y guarda (Ctrl+S).\n\
                           #             Soporta RTSP estándar (Hikvision, Dahua 554, Tapo, EZVIZ, Reolink) y puertos TCP Dahua/Imou (37777/40777).\n\n";
-            let _ = fs::write(Self::config_path(), format!("{}{}", header, toml_body));
+            let full = format!("{}{}", header, toml_body);
+            let target = Self::config_path();
+            let tmp = target.with_file_name("config.toml.tmp");
+            let bak = Self::backup_path();
+
+            let wrote_tmp = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&tmp)
+                .and_then(|mut f| {
+                    f.write_all(full.as_bytes())?;
+                    f.sync_all()
+                })
+                .is_ok();
+
+            if wrote_tmp {
+                if fs::rename(&tmp, &target).is_err() {
+                    let _ = fs::copy(&tmp, &target);
+                    let _ = fs::remove_file(&tmp);
+                }
+            } else if let Ok(mut f) = OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&target)
+            {
+                let _ = f.write_all(full.as_bytes());
+                let _ = f.sync_all();
+            }
+
+            let _ = fs::write(&bak, full.as_bytes());
         }
+    }
+
+    /// Ensures every detected camera is registered in `camera_order` on disk while strictly
+    /// preserving 100% of any user-customized positions already saved in `camera_order`.
+    pub fn ensure_camera_order_persisted(&mut self, smartpss_cams: &[CameraChannel]) -> bool {
+        let resolved = self.resolve_cameras(smartpss_cams, false);
+        if resolved.is_empty() {
+            return false;
+        }
+        let mut merged = self.camera_order.clone();
+        let mut changed = false;
+        for entry in resolved {
+            if !merged.iter().any(|k| k == &entry.key) {
+                merged.push(entry.key);
+                changed = true;
+            }
+        }
+        if changed {
+            self.camera_order = normalize_camera_key_list(&merged);
+        }
+        changed
     }
 
     pub fn sanitized(mut self) -> Self {
@@ -215,7 +336,113 @@ impl AppConfig {
         } else if self.camera_carousel_sec > 3600 {
             self.camera_carousel_sec = 60;
         }
+        self.camera_order = normalize_camera_key_list(&self.camera_order);
+        self.preloaded_cameras = normalize_camera_key_list(&self.preloaded_cameras);
+        self.disabled_cameras = normalize_camera_key_list(&self.disabled_cameras);
         self
+    }
+
+    pub fn has_p2p_credentials(&self) -> bool {
+        !self.nvr_serial.trim().is_empty()
+            && !self.nvr_user.trim().is_empty()
+            && !self.nvr_password.trim().is_empty()
+    }
+
+    pub fn active_camera_id(&self) -> Option<CameraId> {
+        match self.mode.as_str() {
+            "rtsp" | "rtsp_hud" if !self.rtsp_cameras.is_empty() => Some(CameraId::CustomRtsp(
+                self.active_rtsp_camera.clamp(1, self.rtsp_cameras.len()),
+            )),
+            "camera" | "camera_hud" if self.has_p2p_credentials() => {
+                Some(CameraId::P2pChannel(self.camera_channel.clamp(1, 32)))
+            }
+            _ => None,
+        }
+    }
+
+    pub fn is_camera_preloaded(&self, id: &CameraId) -> bool {
+        let k = id.to_key();
+        self.preloaded_cameras.iter().any(|x| x == &k)
+    }
+
+    /// Resolves all detected cameras (SmartPSS P2P channels + custom RTSP/IP cameras)
+    /// sorted strictly by the user's custom `camera_order`, appending any newly added cameras at the end.
+    pub fn resolve_cameras(
+        &self,
+        smartpss_cams: &[CameraChannel],
+        include_unauthed_p2p: bool,
+    ) -> Vec<ResolvedCameraEntry> {
+        let mut available: Vec<(CameraId, String, String)> = Vec::new();
+        let allow_p2p = self.has_p2p_credentials()
+            || (include_unauthed_p2p && !self.nvr_serial.trim().is_empty());
+
+        if allow_p2p {
+            let nvr_lbl = self.nvr_label.trim();
+            for cam in smartpss_cams {
+                if is_configured_smartpss_channel(&cam.name) || cam.channel_num == self.camera_channel {
+                    available.push((
+                        CameraId::P2pChannel(cam.channel_num),
+                        format!("{} CH{:02}", nvr_lbl, cam.channel_num),
+                        cam.name.trim().to_string(),
+                    ));
+                }
+            }
+        }
+
+        for (idx, rcam) in self.rtsp_cameras.iter().enumerate() {
+            let num = idx + 1;
+            let nm = if rcam.name.trim().is_empty() {
+                format!("Cámara RTSP #{}", num)
+            } else {
+                rcam.name.trim().to_string()
+            };
+            available.push((
+                CameraId::CustomRtsp(num),
+                format!("RTSP #{}", num),
+                nm,
+            ));
+        }
+
+        let mut ordered = Vec::with_capacity(available.len());
+        let mut placed = HashSet::with_capacity(available.len());
+
+        for key in &self.camera_order {
+            if let Some(cid) = CameraId::from_key(key) {
+                if let Some((_, src_tag, name)) = available.iter().find(|(id, _, _)| *id == cid) {
+                    if placed.insert(cid.clone()) {
+                        let k = cid.to_key();
+                        let in_cycle = !self.disabled_cameras.iter().any(|x| x == &k);
+                        let preloaded = self.preloaded_cameras.iter().any(|x| x == &k);
+                        ordered.push(ResolvedCameraEntry {
+                            id: cid,
+                            key: k,
+                            source_tag: src_tag.clone(),
+                            name: name.clone(),
+                            in_cycle,
+                            preloaded,
+                        });
+                    }
+                }
+            }
+        }
+
+        for (cid, src_tag, name) in available {
+            if placed.insert(cid.clone()) {
+                let k = cid.to_key();
+                let in_cycle = !self.disabled_cameras.iter().any(|x| x == &k);
+                let preloaded = self.preloaded_cameras.iter().any(|x| x == &k);
+                ordered.push(ResolvedCameraEntry {
+                    id: cid,
+                    key: k,
+                    source_tag: src_tag,
+                    name,
+                    in_cycle,
+                    preloaded,
+                });
+            }
+        }
+
+        ordered
     }
 
     pub fn current_rtsp_camera(&self) -> Option<&CustomCamera> {
@@ -247,4 +474,72 @@ impl AppConfig {
             _ => HudStyle::Hud4Cockpit,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum CameraId {
+    P2pChannel(u32),
+    CustomRtsp(usize),
+}
+
+impl CameraId {
+    pub fn to_key(&self) -> String {
+        match self {
+            CameraId::P2pChannel(ch) => format!("p2p:{}", ch),
+            CameraId::CustomRtsp(idx) => format!("rtsp:{}", idx),
+        }
+    }
+
+    pub fn from_key(raw: &str) -> Option<Self> {
+        let s = raw.trim().to_ascii_lowercase();
+        if let Some(rest) = s.strip_prefix("p2p:") {
+            let ch = rest.trim().parse::<u32>().ok()?;
+            if (1..=64).contains(&ch) {
+                return Some(CameraId::P2pChannel(ch));
+            }
+        } else if let Some(rest) = s.strip_prefix("rtsp:") {
+            let idx = rest.trim().parse::<usize>().ok()?;
+            if (1..=128).contains(&idx) {
+                return Some(CameraId::CustomRtsp(idx));
+            }
+        }
+        None
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedCameraEntry {
+    pub id: CameraId,
+    pub key: String,
+    pub source_tag: String,
+    pub name: String,
+    pub in_cycle: bool,
+    pub preloaded: bool,
+}
+
+pub fn is_configured_smartpss_channel(name: &str) -> bool {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if let Some(rest) = trimmed.strip_prefix("Channel") {
+        if !rest.is_empty() && rest.chars().all(|c| c.is_ascii_digit()) {
+            return false;
+        }
+    }
+    true
+}
+
+fn normalize_camera_key_list(list: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::with_capacity(list.len());
+    for item in list {
+        if let Some(cid) = CameraId::from_key(item) {
+            let k = cid.to_key();
+            if seen.insert(k.clone()) {
+                out.push(k);
+            }
+        }
+    }
+    out
 }
