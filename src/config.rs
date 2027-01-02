@@ -90,7 +90,9 @@ pub struct AppConfig {
     pub anti_burn_in: bool,
     /// Permite activar o pausar los atajos globales Ctrl+Alt+Flechas en esta aplicación independientemente de Modo Smartphone
     pub hotkeys_enabled: bool,
-    /// Cambio automático de HUD al abrir un juego 3D ("off", "hud6", "hud4") y retorno automático al cerrar el juego
+    /// Activa o desactiva el cambio automático de HUD al iniciar un juego 3D (restaura el estado anterior al cerrar el juego)
+    pub auto_game_enabled: bool,
+    /// Diseño de HUD que se mostrará automáticamente al detectar un juego 3D ("hud4"=HUD 1, "hud1"=HUD 2, "hud2"=HUD 3, "hud3"=HUD 4, "hud5"=HUD 5, "hud6"=HUD 6)
     pub auto_game_hud: String,
     /// Orden personalizado de cámaras al pulsar Ctrl+Alt+Flecha Izq/Der (ej. ["rtsp:1", "p2p:5", "p2p:1"])
     pub camera_order: Vec<String>,
@@ -128,7 +130,8 @@ impl Default for AppConfig {
             jpeg_quality: 78,
             anti_burn_in: true,
             hotkeys_enabled: true,
-            auto_game_hud: "off".to_string(),
+            auto_game_enabled: false,
+            auto_game_hud: "hud6".to_string(),
             camera_order: Vec::new(),
             preloaded_cameras: Vec::new(),
             disabled_cameras: Vec::new(),
@@ -172,7 +175,8 @@ impl AppConfig {
         for attempt in 0..4 {
             if let Ok(txt) = fs::read_to_string(&path) {
                 if !txt.trim().is_empty() {
-                    if let Ok(c) = toml::from_str::<AppConfig>(&txt) {
+                    if let Ok(mut c) = toml::from_str::<AppConfig>(&txt) {
+                        c.migrate_legacy_auto_game_str(&txt);
                         parsed_opt = Some(c.sanitized());
                         break;
                     }
@@ -187,7 +191,8 @@ impl AppConfig {
         if parsed_opt.is_none() {
             let bak = Self::backup_path();
             if let Ok(bak_txt) = fs::read_to_string(&bak) {
-                if let Ok(c) = toml::from_str::<AppConfig>(&bak_txt) {
+                if let Ok(mut c) = toml::from_str::<AppConfig>(&bak_txt) {
+                    c.migrate_legacy_auto_game_str(&bak_txt);
                     let clean = c.sanitized();
                     clean.save();
                     parsed_opt = Some(clean);
@@ -220,7 +225,8 @@ impl AppConfig {
             for attempt in 0..3 {
                 if let Ok(txt) = fs::read_to_string(&path) {
                     if !txt.trim().is_empty() {
-                        if let Ok(parsed) = toml::from_str::<AppConfig>(&txt) {
+                        if let Ok(mut parsed) = toml::from_str::<AppConfig>(&txt) {
+                            parsed.migrate_legacy_auto_game_str(&txt);
                             *self = parsed.sanitized();
                             return true;
                         }
@@ -313,14 +319,14 @@ impl AppConfig {
             "video_hud" => "video_hud".to_string(),
             _ => "dashboard".to_string(),
         };
-        self.hud_style = match self.hud_style.trim().to_ascii_lowercase().as_str() {
-            "hud1" | "orange" => "hud1".to_string(),
-            "hud2" | "blueprint" => "hud2".to_string(),
-            "hud3" | "cyber" | "matrix" => "hud3".to_string(),
-            "hud5" | "bar" | "minimal" => "hud5".to_string(),
-            "hud6" | "6" | "human" | "pro" => "hud6".to_string(),
-            _ => "hud4".to_string(),
-        };
+        self.hud_style = Self::normalize_hud_style(&self.hud_style, "hud4");
+        let raw_ag = self.auto_game_hud.trim().to_ascii_lowercase();
+        if raw_ag == "off" || raw_ag == "false" || raw_ag == "none" || raw_ag == "0" {
+            self.auto_game_enabled = false;
+            self.auto_game_hud = "hud6".to_string();
+        } else {
+            self.auto_game_hud = Self::normalize_hud_style(&raw_ag, "hud6");
+        }
         self.rtsp_cameras.retain(|c| !c.url.trim().is_empty());
         if self.active_rtsp_camera == 0 {
             self.active_rtsp_camera = 1;
@@ -362,6 +368,39 @@ impl AppConfig {
         self.preloaded_cameras = normalize_camera_key_list(&self.preloaded_cameras);
         self.disabled_cameras = normalize_camera_key_list(&self.disabled_cameras);
         self
+    }
+
+    pub fn normalize_hud_style(raw: &str, fallback: &str) -> String {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "hud4" | "1" | "visor" | "cockpit" => "hud4".to_string(),
+            "hud1" | "2" | "orange" | "industrial" => "hud1".to_string(),
+            "hud2" | "3" | "blueprint" => "hud2".to_string(),
+            "hud3" | "4" | "cyber" | "matrix" => "hud3".to_string(),
+            "hud5" | "5" | "bar" | "minimal" | "panoramico" => "hud5".to_string(),
+            "hud6" | "6" | "human" | "pro" => "hud6".to_string(),
+            _ => fallback.to_string(),
+        }
+    }
+
+    pub fn hud_display_name(key: &str) -> &'static str {
+        match key.trim().to_ascii_lowercase().as_str() {
+            "hud4" => "HUD 1 (Visor Central)",
+            "hud1" => "HUD 2 (Industrial)",
+            "hud2" => "HUD 3 (Blueprint)",
+            "hud3" => "HUD 4 (Cyber Matrix)",
+            "hud5" => "HUD 5 (Panorámico)",
+            "hud6" => "HUD 6 (Human Pro ★)",
+            _ => "HUD 6 (Human Pro ★)",
+        }
+    }
+
+    fn migrate_legacy_auto_game_str(&mut self, raw_toml: &str) {
+        if !raw_toml.contains("auto_game_enabled") {
+            let ag = self.auto_game_hud.trim().to_ascii_lowercase();
+            if !ag.is_empty() && ag != "off" && ag != "false" && ag != "none" && ag != "0" {
+                self.auto_game_enabled = true;
+            }
+        }
     }
 
     pub fn has_p2p_credentials(&self) -> bool {

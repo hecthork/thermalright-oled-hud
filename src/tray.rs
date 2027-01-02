@@ -71,8 +71,15 @@ const ID_TOGGLE_BURNIN: usize = 401;
 const ID_TOGGLE_AUTOSTART: usize = 402;
 const ID_TOGGLE_MIRROR_SLEEP: usize = 403;
 const ID_TOGGLE_HOTKEYS: usize = 404;
-const ID_TOGGLE_AUTO_GAME_HUD: usize = 405;
 const ID_OPEN_VISUAL_CAM_CFG: usize = 406;
+const ID_AUTOGAME_TOGGLE: usize = 410;
+const ID_AUTOGAME_OFF: usize = 411;
+const ID_AUTOGAME_HUD_1: usize = 421; // "hud4" -> HUD 1: Visor Central
+const ID_AUTOGAME_HUD_2: usize = 422; // "hud1" -> HUD 2: Industrial Naranja
+const ID_AUTOGAME_HUD_3: usize = 423; // "hud2" -> HUD 3: Técnico Blueprint
+const ID_AUTOGAME_HUD_4: usize = 424; // "hud3" -> HUD 4: Cyber Matrix Neón
+const ID_AUTOGAME_HUD_5: usize = 425; // "hud5" -> HUD 5: Panorámico Traslúcido
+const ID_AUTOGAME_HUD_6: usize = 426; // "hud6" -> HUD 6: Human Pro ★
 const ID_OPEN_CONFIG: usize = 501;
 const ID_OPEN_LOG: usize = 502;
 pub const ID_CAPTURE_OPEN: usize = 503;
@@ -80,12 +87,40 @@ pub const ID_CAPTURE_SILENT: usize = 504;
 pub const ID_FLUSH_LOG_SILENT: usize = 505;
 const ID_EXIT: usize = 999;
 
+#[derive(Debug, Clone)]
+pub struct GameSessionOverride {
+    /// Active only while `config.auto_game_enabled && auto_game_3d_active`.
+    /// Holds the temporary in-RAM `(mode, hud_style, video_aspect)` displayed on the OLED while gaming,
+    /// leaving `config.toml` untouched so closing the game restores the exact previous state!
+    pub live_mode: String,
+    pub live_hud: String,
+    pub live_aspect: String,
+}
+
+impl GameSessionOverride {
+    pub fn from_baseline(cfg: &AppConfig) -> Self {
+        let live_mode = match cfg.mode.as_str() {
+            "camera" => "camera_hud".to_string(),
+            "rtsp" => "rtsp_hud".to_string(),
+            "video" => "video_hud".to_string(),
+            other => other.to_string(),
+        };
+        Self {
+            live_mode,
+            live_hud: AppConfig::normalize_hud_style(&cfg.auto_game_hud, "hud6"),
+            live_aspect: cfg.video_aspect.clone(),
+        }
+    }
+}
+
 pub struct SharedStatus {
     pub config: AppConfig,
     pub cameras: Vec<CameraChannel>,
     pub usb_status: String,
     pub hwinfo_status: String,
     pub measured_fps: f64,
+    pub auto_game_3d_active: bool,
+    pub game_override: Option<GameSessionOverride>,
 }
 
 static mut GLOBAL_STATE: Option<Arc<Mutex<SharedStatus>>> = None;
@@ -292,6 +327,15 @@ unsafe fn show_context_menu(hwnd: HWND) {
     let _ = AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, hdr2.as_ptr());
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, null());
 
+    let (eff_mode, eff_hud) = if st.config.auto_game_enabled && st.auto_game_3d_active {
+        if let Some(ref ov) = st.game_override {
+            (ov.live_mode.as_str(), ov.live_hud.as_str())
+        } else {
+            (st.config.mode.as_str(), st.config.auto_game_hud.as_str())
+        }
+    } else {
+        (st.config.mode.as_str(), st.config.hud_style.as_str())
+    };
     let has_video = !st.config.video_path.trim().is_empty();
     let has_rtsp = !st.config.rtsp_cameras.is_empty();
     let nvr_lbl = st.config.nvr_label.trim();
@@ -306,7 +350,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
         (ID_MODE_VIDEO_HUD, "video_hud", "Modo: Video Local + HUD Sensores"),
         (ID_MODE_VIDEO, "video", "Modo: Solo Video Local"),
     ] {
-        let mut flags = MF_STRING | if st.config.mode == mode_key { MF_CHECKED } else { 0 };
+        let mut flags = MF_STRING | if eff_mode == mode_key { MF_CHECKED } else { 0 };
         if (mode_key == "video" || mode_key == "video_hud") && !has_video {
             flags |= MF_GRAYED;
         }
@@ -354,7 +398,7 @@ unsafe fn show_context_menu(hwnd: HWND) {
                 "HUD 6: Ergonomía Humana Pro ★ (Comparativa Simétrica Traslúcida)",
             ),
         ] {
-            let flags = MF_STRING | if st.config.hud_style == key { MF_CHECKED } else { 0 };
+            let flags = MF_STRING | if eff_hud == key { MF_CHECKED } else { 0 };
             let w = to_wide(label);
             let _ = AppendMenuW(hud_menu, flags, id, w.as_ptr());
         }
@@ -611,10 +655,71 @@ unsafe fn show_context_menu(hwnd: HWND) {
     let w_hk = to_wide("⌨ Atajos Globales Ctrl+Alt+Flechas Activos en esta App");
     let _ = AppendMenuW(menu, hk_flags, ID_TOGGLE_HOTKEYS, w_hk.as_ptr());
 
-    let ag_on = !st.config.auto_game_hud.eq_ignore_ascii_case("off") && !st.config.auto_game_hud.trim().is_empty();
-    let ag_flags = MF_STRING | if ag_on { MF_CHECKED } else { 0 };
-    let w_ag = to_wide("🎮 Auto-Cambiar a HUD 6 (Human Pro) al Abrir Juego 3D");
-    let _ = AppendMenuW(menu, ag_flags, ID_TOGGLE_AUTO_GAME_HUD, w_ag.as_ptr());
+    let ag_menu = CreatePopupMenu();
+    if !ag_menu.is_null() {
+        let ag_on = st.config.auto_game_enabled;
+        let w_on = to_wide("Activar cambio automático al iniciar Juego 3D (restaura al cerrar)");
+        let w_off = to_wide("Desactivado (no cambiar HUD automáticamente)");
+        let _ = AppendMenuW(
+            ag_menu,
+            MF_STRING | if ag_on { MF_CHECKED } else { 0 },
+            ID_AUTOGAME_TOGGLE,
+            w_on.as_ptr(),
+        );
+        let _ = AppendMenuW(
+            ag_menu,
+            MF_STRING | if !ag_on { MF_CHECKED } else { 0 },
+            ID_AUTOGAME_OFF,
+            w_off.as_ptr(),
+        );
+        let _ = AppendMenuW(ag_menu, MF_SEPARATOR, 0, null());
+
+        let norm_sel = AppConfig::normalize_hud_style(&st.config.auto_game_hud, "hud6");
+        for (id, key, label) in [
+            (
+                ID_AUTOGAME_HUD_1,
+                "hud4",
+                "Al iniciar juego ver: HUD 1 — Visor Central (Espacio central libre)",
+            ),
+            (
+                ID_AUTOGAME_HUD_2,
+                "hud1",
+                "Al iniciar juego ver: HUD 2 — Industrial Naranja (Traslúcido)",
+            ),
+            (
+                ID_AUTOGAME_HUD_3,
+                "hud2",
+                "Al iniciar juego ver: HUD 3 — Técnico Blueprint (Traslúcido)",
+            ),
+            (
+                ID_AUTOGAME_HUD_4,
+                "hud3",
+                "Al iniciar juego ver: HUD 4 — Cyber Matrix Neón (Traslúcido)",
+            ),
+            (
+                ID_AUTOGAME_HUD_5,
+                "hud5",
+                "Al iniciar juego ver: HUD 5 — Panorámico Traslúcido",
+            ),
+            (
+                ID_AUTOGAME_HUD_6,
+                "hud6",
+                "Al iniciar juego ver: HUD 6 — Human Pro ★ (Ergonómico Simétrico)",
+            ),
+        ] {
+            let fl = MF_STRING | if norm_sel == key { MF_CHECKED } else { 0 };
+            let w = to_wide(label);
+            let _ = AppendMenuW(ag_menu, fl, id, w.as_ptr());
+        }
+
+        let ag_summary = if ag_on {
+            format!("ACTIVO → {}", AppConfig::hud_display_name(&st.config.auto_game_hud))
+        } else {
+            "DESACTIVADO".to_string()
+        };
+        let w_ag_root = to_wide(&format!("🎮 Auto-HUD al Iniciar Juego 3D ({})", ag_summary));
+        let _ = AppendMenuW(menu, MF_POPUP, ag_menu as usize, w_ag_root.as_ptr());
+    }
 
     let auto_flags = MF_STRING | if is_windows_autostart_enabled() { MF_CHECKED } else { 0 };
     let w_auto = to_wide("Iniciar automáticamente con Windows");
@@ -784,28 +889,95 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
     }
 
     match cmd {
-        ID_MODE_DASHBOARD => st.config.mode = "dashboard".to_string(),
-        ID_MODE_RTSP_HUD => st.config.mode = "rtsp_hud".to_string(),
-        ID_MODE_RTSP => st.config.mode = "rtsp".to_string(),
-        ID_MODE_CAMERA_HUD => st.config.mode = "camera_hud".to_string(),
-        ID_MODE_CAMERA => st.config.mode = "camera".to_string(),
-        ID_MODE_VIDEO_HUD => st.config.mode = "video_hud".to_string(),
-        ID_MODE_VIDEO => st.config.mode = "video".to_string(),
+        ID_MODE_DASHBOARD => {
+            st.config.mode = "dashboard".to_string();
+            if let Some(ref mut ov) = st.game_override {
+                ov.live_mode = "dashboard".to_string();
+            }
+        }
+        ID_MODE_RTSP_HUD => {
+            st.config.mode = "rtsp_hud".to_string();
+            if let Some(ref mut ov) = st.game_override {
+                ov.live_mode = "rtsp_hud".to_string();
+            }
+        }
+        ID_MODE_RTSP => {
+            st.config.mode = "rtsp".to_string();
+            if let Some(ref mut ov) = st.game_override {
+                ov.live_mode = "rtsp".to_string();
+            }
+        }
+        ID_MODE_CAMERA_HUD => {
+            st.config.mode = "camera_hud".to_string();
+            if let Some(ref mut ov) = st.game_override {
+                ov.live_mode = "camera_hud".to_string();
+            }
+        }
+        ID_MODE_CAMERA => {
+            st.config.mode = "camera".to_string();
+            if let Some(ref mut ov) = st.game_override {
+                ov.live_mode = "camera".to_string();
+            }
+        }
+        ID_MODE_VIDEO_HUD => {
+            st.config.mode = "video_hud".to_string();
+            if let Some(ref mut ov) = st.game_override {
+                ov.live_mode = "video_hud".to_string();
+            }
+        }
+        ID_MODE_VIDEO => {
+            st.config.mode = "video".to_string();
+            if let Some(ref mut ov) = st.game_override {
+                ov.live_mode = "video".to_string();
+            }
+        }
         ID_CAM_SUBSTREAM => st.config.camera_substream = !st.config.camera_substream,
         ID_RTSP_SUBSTREAM => st.config.rtsp_substream = !st.config.rtsp_substream,
-        ID_ASPECT_FIT => st.config.video_aspect = "fit".to_string(),
-        ID_ASPECT_FILL => st.config.video_aspect = "fill".to_string(),
-        ID_ASPECT_STRETCH => st.config.video_aspect = "stretch".to_string(),
+        ID_ASPECT_FIT => {
+            st.config.video_aspect = "fit".to_string();
+            if let Some(ref mut ov) = st.game_override {
+                ov.live_aspect = "fit".to_string();
+            }
+        }
+        ID_ASPECT_FILL => {
+            st.config.video_aspect = "fill".to_string();
+            if let Some(ref mut ov) = st.game_override {
+                ov.live_aspect = "fill".to_string();
+            }
+        }
+        ID_ASPECT_STRETCH => {
+            st.config.video_aspect = "stretch".to_string();
+            if let Some(ref mut ov) = st.game_override {
+                ov.live_aspect = "stretch".to_string();
+            }
+        }
         ID_HUD_1 | ID_HUD_2 | ID_HUD_3 | ID_HUD_4 | ID_HUD_5 | ID_HUD_6 => {
-            st.config.hud_style = match cmd {
+            let picked_hud = match cmd {
                 ID_HUD_1 => "hud1",
                 ID_HUD_2 => "hud2",
                 ID_HUD_3 => "hud3",
                 ID_HUD_5 => "hud5",
                 ID_HUD_6 => "hud6",
                 _ => "hud4",
+            };
+            if st.config.auto_game_enabled && st.auto_game_3d_active {
+                let mut ov = st
+                    .game_override
+                    .take()
+                    .unwrap_or_else(|| GameSessionOverride::from_baseline(&st.config));
+                ov.live_hud = picked_hud.to_string();
+                ov.live_mode = match ov.live_mode.as_str() {
+                    "camera" => "camera_hud".to_string(),
+                    "rtsp" => "rtsp_hud".to_string(),
+                    "video" => "video_hud".to_string(),
+                    other => other.to_string(),
+                };
+                st.game_override = Some(ov);
+                drop(st);
+                crate::notify_immediate_camera_switch();
+                return;
             }
-            .to_string();
+            st.config.hud_style = picked_hud.to_string();
             // Ensure HUD overlay is visible if user was on a raw video/camera-only mode
             match st.config.mode.as_str() {
                 "camera" => st.config.mode = "camera_hud".to_string(),
@@ -815,9 +987,45 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
             }
         }
         ID_HUD_HIDE_MAX => {
+            if st.config.auto_game_enabled && st.auto_game_3d_active {
+                let mut ov = st
+                    .game_override
+                    .take()
+                    .unwrap_or_else(|| GameSessionOverride::from_baseline(&st.config));
+                if let Some(nm) = match ov.live_mode.as_str() {
+                    "camera_hud" | "camera" => Some("camera"),
+                    "rtsp_hud" | "rtsp" => Some("rtsp"),
+                    "video_hud" | "video" => Some("video"),
+                    _ => None,
+                } {
+                    ov.live_mode = nm.to_string();
+                    ov.live_aspect = "fit".to_string();
+                }
+                st.game_override = Some(ov);
+                drop(st);
+                crate::notify_immediate_camera_switch();
+                return;
+            }
             let _ = apply_oled_hud_maximize_toggle(&mut st.config, true);
         }
         ID_HUD_RESTORE => {
+            if st.config.auto_game_enabled && st.auto_game_3d_active {
+                let mut ov = st
+                    .game_override
+                    .take()
+                    .unwrap_or_else(|| GameSessionOverride::from_baseline(&st.config));
+                ov.live_mode = match ov.live_mode.as_str() {
+                    "camera" => "camera_hud".to_string(),
+                    "rtsp" => "rtsp_hud".to_string(),
+                    "video" => "video_hud".to_string(),
+                    other => other.to_string(),
+                };
+                ov.live_aspect = st.config.video_aspect.clone();
+                st.game_override = Some(ov);
+                drop(st);
+                crate::notify_immediate_camera_switch();
+                return;
+            }
             let _ = apply_oled_hud_maximize_toggle(&mut st.config, false);
         }
         ID_TOGGLE_HOLE_MASK => st.config.hide_camera_hole = !st.config.hide_camera_hole,
@@ -872,14 +1080,38 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
             st.config.hotkeys_enabled = !st.config.hotkeys_enabled;
             crate::pc_audio::set_global_hotkeys_enabled(st.config.hotkeys_enabled);
         }
-        ID_TOGGLE_AUTO_GAME_HUD => {
-            let currently_on = !st.config.auto_game_hud.eq_ignore_ascii_case("off")
-                && !st.config.auto_game_hud.trim().is_empty();
-            st.config.auto_game_hud = if currently_on {
-                "off".to_string()
+        ID_AUTOGAME_TOGGLE => {
+            st.config.auto_game_enabled = !st.config.auto_game_enabled;
+            st.config.auto_game_hud = AppConfig::normalize_hud_style(&st.config.auto_game_hud, "hud6");
+            if st.config.auto_game_enabled && st.auto_game_3d_active {
+                st.game_override = Some(GameSessionOverride::from_baseline(&st.config));
             } else {
-                "hud6".to_string()
+                st.game_override = None;
+            }
+        }
+        ID_AUTOGAME_OFF => {
+            st.config.auto_game_enabled = false;
+            st.game_override = None;
+        }
+        ID_AUTOGAME_HUD_1
+        | ID_AUTOGAME_HUD_2
+        | ID_AUTOGAME_HUD_3
+        | ID_AUTOGAME_HUD_4
+        | ID_AUTOGAME_HUD_5
+        | ID_AUTOGAME_HUD_6 => {
+            let picked = match cmd {
+                ID_AUTOGAME_HUD_1 => "hud4",
+                ID_AUTOGAME_HUD_2 => "hud1",
+                ID_AUTOGAME_HUD_3 => "hud2",
+                ID_AUTOGAME_HUD_4 => "hud3",
+                ID_AUTOGAME_HUD_5 => "hud5",
+                _ => "hud6",
             };
+            st.config.auto_game_hud = picked.to_string();
+            st.config.auto_game_enabled = true;
+            if st.auto_game_3d_active {
+                st.game_override = Some(GameSessionOverride::from_baseline(&st.config));
+            }
         }
         _ => return,
     }
@@ -1131,9 +1363,45 @@ unsafe fn step_camera_from_global(step: i32) {
     if let Ok(mut st) = state_arc.lock() {
         if step == 10 || step == -10 {
             // Ctrl+Alt+Up (hide HUD & maximize proportional background) / Ctrl+Alt+Down (restore HUD)
-            if st.config.mode == "dashboard"
+            let eff_mode = if st.config.auto_game_enabled && st.auto_game_3d_active {
+                st.game_override
+                    .as_ref()
+                    .map(|o| o.live_mode.as_str())
+                    .unwrap_or(st.config.mode.as_str())
+            } else {
+                st.config.mode.as_str()
+            };
+            if eff_mode == "dashboard"
                 && crate::pc_audio::is_named_mutex_present("Global\\ModoSmartphoneHud_PC_Controller")
             {
+                return;
+            }
+            if st.config.auto_game_enabled && st.auto_game_3d_active {
+                let mut ov = st
+                    .game_override
+                    .take()
+                    .unwrap_or_else(|| GameSessionOverride::from_baseline(&st.config));
+                if step == 10 {
+                    if let Some(nm) = match ov.live_mode.as_str() {
+                        "camera_hud" | "camera" => Some("camera"),
+                        "rtsp_hud" | "rtsp" => Some("rtsp"),
+                        "video_hud" | "video" => Some("video"),
+                        _ => None,
+                    } {
+                        ov.live_mode = nm.to_string();
+                        ov.live_aspect = "fit".to_string();
+                    }
+                } else {
+                    ov.live_mode = match ov.live_mode.as_str() {
+                        "camera" => "camera_hud".to_string(),
+                        "rtsp" => "rtsp_hud".to_string(),
+                        "video" => "video_hud".to_string(),
+                        other => other.to_string(),
+                    };
+                    ov.live_aspect = st.config.video_aspect.clone();
+                }
+                st.game_override = Some(ov);
+                crate::notify_immediate_camera_switch();
                 return;
             }
             if apply_oled_hud_maximize_toggle(&mut st.config, step == 10) {

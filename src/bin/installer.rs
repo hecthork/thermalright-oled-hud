@@ -79,22 +79,22 @@ fn run_ps_hidden(script: &str) -> bool {
 }
 
 fn main() {
-    let title = "Setup - Thermalright OLED Telemetry & Camera HUD v1.4.0";
+    let title = "Setup - Thermalright OLED Telemetry & Camera HUD v1.4.1";
     let dest_dir = install_target_dir();
     let exe_path = dest_dir.join("thermalright-oled-hud.exe");
     let cfg_path = dest_dir.join("config.toml");
 
     let welcome = format!(
-        "Welcome to the Thermalright OLED Telemetry & Camera HUD v1.4.0 Setup.\n\n\
+        "Welcome to the Thermalright OLED Telemetry & Camera HUD v1.4.1 Setup.\n\n\
          Destination folder:\n\
          {}\n\n\
-         • Installs the native Rust engine v1.4.0 (clean default dashboard mode)\n\
-         • NEW: ~75–85% Lower Camera Mode CPU (Zero-Decode Standby GOP Preload + Recycled Frame Buffers)\n\
-         • NEW: Win32 Job Object Anti-Zombie Guard & Lazy Dahua SDK Unload (~115 threads freed when idle)\n\
-         • NEW: Visual Dahua P2P & RTSP Camera Configurator Window (zero manual config.toml editing!)\n\
-         • NEW: Live Internet Latency (Ping ms), Emergency Critical Alert Floating Pill & Auto 3D Game HUD Switcher\n\
+         • Installs the native Rust engine v1.4.1 (clean default dashboard mode)\n\
+         • NEW: Customizable Auto 3D Game HUD Switcher (Enable/Disable + Pick any of HUDs 1–6 + Exact State Restore on Game Exit)\n\
+         • ~75–85% Lower Camera Mode CPU (Zero-Decode Standby GOP Preload + Recycled Frame Buffers)\n\
+         • Win32 Job Object Anti-Zombie Guard & Lazy Dahua SDK Unload (~115 threads freed when idle)\n\
+         • Visual Dahua P2P & RTSP Camera Configurator Window, Live Internet Latency (Ping ms) & Critical Alert Pill\n\
          • Preserves your existing config.toml & saved camera order on upgrades\n\n\
-         Do you want to install Thermalright OLED HUD v1.4.0 now?",
+         Do you want to install Thermalright OLED HUD v1.4.1 now?",
         dest_dir.display()
     );
 

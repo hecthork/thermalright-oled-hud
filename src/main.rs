@@ -214,6 +214,8 @@ fn run_daemon() {
         usb_status: init_usb_status,
         hwinfo_status: "Iniciando...".to_string(),
         measured_fps: 0.0,
+        auto_game_3d_active: false,
+        game_override: None,
     }));
 
     let mut tray = SystemTray::new(Arc::clone(&shared_state), Arc::clone(&stop_flag));
@@ -291,14 +293,42 @@ fn run_daemon() {
             if snapshot.fps_3d.filter(|&f| f > 1.0).is_some() {
                 game_3d_ticks = game_3d_ticks.saturating_add(1);
                 desktop_ticks = 0;
-                if game_3d_ticks >= 2 {
-                    auto_game_active = true;
-                }
             } else {
                 desktop_ticks = desktop_ticks.saturating_add(1);
                 game_3d_ticks = 0;
-                if desktop_ticks >= 8 {
-                    auto_game_active = false;
+            }
+            let next_auto_game = if game_3d_ticks >= 2 {
+                true
+            } else if desktop_ticks >= 6 {
+                false
+            } else {
+                auto_game_active
+            };
+            if next_auto_game != auto_game_active {
+                auto_game_active = next_auto_game;
+                if let Ok(mut st) = shared_state.lock() {
+                    st.auto_game_3d_active = next_auto_game;
+                    if st.config.auto_game_enabled {
+                        if next_auto_game {
+                            st.game_override =
+                                Some(tray::GameSessionOverride::from_baseline(&st.config));
+                            log_line(&format!(
+                                "Juego 3D detectado -> Auto-HUD cambiando a {} (restaurará {} al cerrar el juego).",
+                                AppConfig::hud_display_name(&st.config.auto_game_hud),
+                                AppConfig::hud_display_name(&st.config.hud_style)
+                            ));
+                        } else {
+                            st.game_override = None;
+                            log_line(&format!(
+                                "Juego 3D cerrado -> Restaurando estado anterior (mode={}, hud={}).",
+                                st.config.mode,
+                                AppConfig::hud_display_name(&st.config.hud_style)
+                            ));
+                        }
+                        last_sent_state = None;
+                    } else {
+                        st.game_override = None;
+                    }
                 }
             }
             sensor_seq = sensor_seq.wrapping_add(1);
@@ -321,6 +351,12 @@ fn run_daemon() {
                 if let Ok(mut st) = shared_state.lock() {
                     if st.config.try_reload_if_changed(&mut last_cfg_mtime) {
                         pc_audio::set_global_hotkeys_enabled(st.config.hotkeys_enabled);
+                        if st.config.auto_game_enabled && st.auto_game_3d_active {
+                            st.game_override =
+                                Some(tray::GameSessionOverride::from_baseline(&st.config));
+                        } else {
+                            st.game_override = None;
+                        }
                         log_line(&format!(
                             "Config recargada: mode={}, hud={}, rtsp_idx={}/{}, cam_ch={}, fps={}, hole_mask={}",
                             st.config.mode,
@@ -340,23 +376,25 @@ fn run_daemon() {
             cfg_check_timer = Instant::now();
         }
 
-        let mut cfg = shared_state
+        let cfg = shared_state
             .lock()
-            .map(|s| s.config.clone())
+            .map(|mut s| {
+                let mut eff = s.config.clone();
+                if s.config.auto_game_enabled && s.auto_game_3d_active {
+                    if s.game_override.is_none() {
+                        let init_ov = tray::GameSessionOverride::from_baseline(&s.config);
+                        s.game_override = Some(init_ov);
+                    }
+                    if let Some(ref ov) = s.game_override {
+                        eff.mode = ov.live_mode.clone();
+                        eff.hud_style = ov.live_hud.clone();
+                        eff.video_aspect = ov.live_aspect.clone();
+                    }
+                }
+                eff
+            })
             .unwrap_or_default();
         pc_audio::set_global_hotkeys_enabled(cfg.hotkeys_enabled);
-
-        // Optional Automatic 3D Game HUD Override (in-RAM only, never overwrites saved config.toml!)
-        let auto_hud_key = cfg.auto_game_hud.trim().to_ascii_lowercase();
-        if auto_game_active && !auto_hud_key.is_empty() && auto_hud_key != "off" {
-            cfg.hud_style = auto_hud_key;
-            cfg.mode = match cfg.mode.as_str() {
-                "camera" => "camera_hud".to_string(),
-                "rtsp" => "rtsp_hud".to_string(),
-                "video" => "video_hud".to_string(),
-                other => other.to_string(),
-            };
-        }
 
         // Optional Camera Carousel (0 = Disabled by default; only rotates when user explicitly activates 15/30/60s)
         if cfg.camera_carousel_sec >= 5

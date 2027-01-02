@@ -10,7 +10,7 @@
 [![SSD Wear](https://img.shields.io/badge/Disk%20Writes-0%20Bytes%2Fsec-00ffa8?style=for-the-badge)](#2-key-benefits--comparison-vs-official-trcc--alternatives)
 [![License](https://img.shields.io/badge/License-MIT-ffd434?style=for-the-badge)](LICENSE)
 
-[**⬇ Download Windows Installer (`v1.4.0 .exe`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.4.0.exe) · [**📦 Download Portable (`v1.4.0 .zip`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.4.0.zip) · [**📖 Screen Anatomy Guide (`①`–`⑫`)**](#4-complete-screen-anatomy--hardware-sensors-used--to-)
+[**⬇ Download Windows Installer (`v1.4.1 .exe`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.4.1.exe) · [**📦 Download Portable (`v1.4.1 .zip`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.4.1.zip) · [**📖 Screen Anatomy Guide (`①`–`⑫`)**](#4-complete-screen-anatomy--hardware-sensors-used--to-)
 
 ![Animated Live Demo: Loop Videos, 3D Gaming FPS + 1% Low, RTSP Streams & 6 Interchangeable HUDs](assets/thermalright_oled_demo.gif)
 
@@ -267,9 +267,9 @@ Open **`⚡ Configure Camera Order & Preload (Ctrl+Alt+◄/►)...`** directly f
   - **`Ctrl + Alt + Up Arrow` *(NEW in `v1.3.0`)*:** **Hides the HUD and maximizes the active background** (IP cameras, `x2/x4/x6/x8` mosaic, loop video, or GIF) to occupy the maximum possible screen area **with 0% aspect-ratio distortion** — automatically computing the optimal aspect-preserving `cols × rows` packing for up to 8 simultaneous cameras with zero stretching.
   - **`Ctrl + Alt + Down Arrow` *(NEW in `v1.3.0`)*:** **Restores the HUD** and returns immediately to your exact previous HUD + aspect state.
   - **Per-App Global Hotkey Toggle (`hotkeys_enabled`, *NEW in `v1.4.0`*):** Pause or enable `Ctrl + Alt + Arrow` hotkeys in 1 click from the System Tray menu when running alongside the companion Android Smartphone HUD.
-- **Floating Red Emergency Alert Pill & Auto-3D Game HUD Switcher *(NEW in `v1.4.0`)*:**
+- **Floating Red Emergency Alert Pill & Customizable Auto-3D Game HUD Switcher *(Updated in `v1.4.1`)*:**
   - Even when the HUD is hidden (`Ctrl + Alt + Up` or fullscreen camera/video mode), any **Critical PC hardware alert** (`THROTTLE!`, `CPU ≥ 92°C`, `GPU ≥ 88°C`, critical ATX rail fault) automatically renders a high-contrast **Coral-Red Floating Emergency Pill** at the top of the OLED screen.
-  - Optional **`🎮 Auto-Switch to HUD 6 on 3D Game`** mode automatically displays `HUD 6: Human Pro ★` while gaming and restores your live cameras when the game exits.
+  - Optional **`🎮 Auto-HUD on 3D Game Launch`** submenu in the System Tray can be freely **enabled or disabled**, lets you **pick any of the 6 HUDs (`HUD 1` through `HUD 6: Human Pro ★`)** to display automatically whenever a 3D game starts, and **automatically restores your exact previous HUD, visibility, and camera/video state** as soon as the game closes.
 - **Universal Multi-PC Hardware & Multi-Display Resolution Support *(NEW in `v1.3.0`)*:**
   - Automatically detects and displays real hardware names & specs on any PC: **any GPU** (`NVIDIA GeForce`, `AMD Radeon` via `atiadlxx.dll`, `Intel Arc / Iris / UHD` via `DXGI` `IDXGIAdapter3` with real dedicated VRAM size & live usage), **any CPU** (`Intel Core`, `Core Ultra`, `AMD Ryzen`, `Threadripper` + live Win32 `CallNtPowerInformation` boost `GHz`), **real RAM spec** (`SMBIOS Type 17` generation & MT/s speed such as `DDR4-3200` or `DDR5-6000`), **real physical drives** (`PhysicalDrive0..15` mapped to mounted volume letters `[C:]`, `[D:]` + exact capacity `1TB`, `2TB`), and **real primary monitor tag** (`FHD · 1920x1080`, `QHD 2K · 2560x1440`, `UWQHD`, `4K UHD`).
   - Vector resolution auto-scaler adapts every HUD layout cleanly across all `87AD:70DB` USB panel resolutions (`1600×720`, `1920×462`, `1920×440`, `1280×480`, `960×540`, `800×480`, `640×480`, `320×320`) in both landscape and portrait orientations.
@@ -328,7 +328,7 @@ Right-click the tray icon next to your Windows clock to control everything live:
 ## 10. Quick Installation & System Requirements
 
 ### Option 1: Single-File Windows Installer *(Recommended)*
-1. Download **[`Thermalright-OLED-HUD-Setup-v1.4.0.exe`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.4.0.exe)** *(or **[`Thermalright-OLED-HUD-Portable-v1.4.0.zip`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.4.0.zip)**)*.
+1. Download **[`Thermalright-OLED-HUD-Setup-v1.4.1.exe`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.4.1.exe)** *(or **[`Thermalright-OLED-HUD-Portable-v1.4.1.zip`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.4.1.zip)**)*.
 2. Right-click → **Run as administrator** *(recommended so Setup can register UAC-free elevated logon autostart for Kernel ETW FPS and direct `PawnIO` hardware telemetry)*.
 3. Setup installs `thermalright-oled-hud.exe` to `%LOCALAPPDATA%\Programs\Thermalright-OLED-HUD`, **preserves your existing `config.toml` & custom camera order on upgrades** (or generates a clean blank `config.toml` on fresh install), creates Desktop & Start Menu shortcuts, and includes `Uninstall.bat`.
 
@@ -373,7 +373,8 @@ Right-click the tray icon next to your Windows clock to control everything live:
 | `jpeg_quality` | `45..95` | `78` | Base JPEG quality (auto-regulated below the `68 KB` SRAM limit for video/cameras). |
 | `anti_burn_in` | `true` / `false` | `true` | `±3 px` orbital pixel-shifting in static `dashboard` mode. |
 | `hotkeys_enabled` | `true` / `false` | `true` | Enables or pauses `Ctrl+Alt+Arrow` global hotkeys in this app independently of Companion Smartphone HUD. |
-| `auto_game_hud` | `"off"`, `"hud6"`, `"hud4"` | `"off"` | Automatically switches to `HUD 6` while a 3D game is running and restores cameras on exit. |
+| `auto_game_enabled` | `true` / `false` | `false` | Enables or disables automatic HUD switching when a 3D game starts (restores exact previous state on exit). |
+| `auto_game_hud` | `"hud4"`, `"hud1"`, `"hud2"`, `"hud3"`, `"hud5"`, `"hud6"` | `"hud6"` | Target HUD (`HUD 1`..`HUD 6`) shown automatically while a 3D game is running when `auto_game_enabled = true`. |
 
 ### Command-Line Flags
 - `thermalright-oled-hud.exe --capture [optional_output.png]` — Captures an exact `1600×720` PNG of the live OLED frame.

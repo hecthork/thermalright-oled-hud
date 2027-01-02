@@ -58,8 +58,10 @@ jpeg_quality = 78
 anti_burn_in = true
 # Enable/pause global Ctrl+Alt+Arrow hotkeys in this app independently of Companion Smartphone HUD
 hotkeys_enabled = true
-# Optional automatic HUD switch when a 3D game is running ("off", "hud6", or "hud4")
-auto_game_hud = "off"
+# Optional automatic HUD switch when a 3D game starts (restores exact previous HUD/camera state on game exit)
+auto_game_enabled = false
+# Choose which HUD to display while gaming: "hud4" (HUD 1), "hud1" (HUD 2), "hud2" (HUD 3), "hud3" (HUD 4), "hud5" (HUD 5), or "hud6" (HUD 6 ★)
+auto_game_hud = "hud6"
 
 # --- CAMERA SWITCHING ORDER & INSTANT SUB-STREAM PRELOAD ---
 # Manage visually via System Tray -> "Camera Order & Preload (Ctrl+Alt+Arrows)..."
