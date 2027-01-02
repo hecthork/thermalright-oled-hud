@@ -79,22 +79,22 @@ fn run_ps_hidden(script: &str) -> bool {
 }
 
 fn main() {
-    let title = "Setup - Thermalright OLED Telemetry & Camera HUD v1.3.0";
+    let title = "Setup - Thermalright OLED Telemetry & Camera HUD v1.4.0";
     let dest_dir = install_target_dir();
     let exe_path = dest_dir.join("thermalright-oled-hud.exe");
     let cfg_path = dest_dir.join("config.toml");
 
     let welcome = format!(
-        "Welcome to the Thermalright OLED Telemetry & Camera HUD v1.3.0 Setup.\n\n\
+        "Welcome to the Thermalright OLED Telemetry & Camera HUD v1.4.0 Setup.\n\n\
          Destination folder:\n\
          {}\n\n\
-         • Installs the native Rust engine v1.3.0 (clean default dashboard mode)\n\
-         • NEW: HUD 6 'Human Pro ★' + Unified Complete Telemetry & Smoked-Glass Translucency across HUDs 1–6\n\
-         • NEW: Ctrl+Alt+Up/Down Global Hotkey to Hide/Restore HUD & Maximize Undistorted Background / 8-Camera Mosaics\n\
-         • NEW: Universal Multi-PC Hardware (NVIDIA/AMD/Intel GPUs, Intel/AMD CPUs, SMBIOS DDR4/DDR5, Drive Letters) & Multi-Resolution Panel Scaling\n\
-         • x1 / x2 / x4 / x6 / x8 Live Multi-Camera CCTV Mosaic + Live Camera #1 PC Speaker Audio + On-Demand Dahua P2P Closure\n\
-         • Preserves your existing config.toml & saved camera order on upgrades (or creates a clean template on fresh install)\n\n\
-         Do you want to install Thermalright OLED HUD v1.3.0 now?",
+         • Installs the native Rust engine v1.4.0 (clean default dashboard mode)\n\
+         • NEW: ~75–85% Lower Camera Mode CPU (Zero-Decode Standby GOP Preload + Recycled Frame Buffers)\n\
+         • NEW: Win32 Job Object Anti-Zombie Guard & Lazy Dahua SDK Unload (~115 threads freed when idle)\n\
+         • NEW: Visual Dahua P2P & RTSP Camera Configurator Window (zero manual config.toml editing!)\n\
+         • NEW: Live Internet Latency (Ping ms), Emergency Critical Alert Floating Pill & Auto 3D Game HUD Switcher\n\
+         • Preserves your existing config.toml & saved camera order on upgrades\n\n\
+         Do you want to install Thermalright OLED HUD v1.4.0 now?",
         dest_dir.display()
     );
 

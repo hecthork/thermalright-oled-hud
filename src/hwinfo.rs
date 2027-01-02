@@ -1,8 +1,9 @@
 #![allow(dead_code)]
 use crate::direct_hw::{
     clean_cpu_display_name, clean_gpu_display_name, query_kernel_etw_fps,
-    query_physical_disk_volume_letters, query_smbios_ram_spec, query_windows_cpu_live_mhz,
-    AmdAdlDirectReader, DxgiUniversalGpuReader, NvidiaDirectReader, PawnIoDirectReader,
+    query_live_internet_ping_ms, query_physical_disk_volume_letters, query_smbios_ram_spec,
+    query_windows_cpu_live_mhz, AmdAdlDirectReader, DxgiUniversalGpuReader, NvidiaDirectReader,
+    PawnIoDirectReader,
 };
 use crate::win32::*;
 use std::collections::HashMap;
@@ -75,9 +76,10 @@ pub struct TelemetrySnapshot {
     pub gpu_vram_total_mb: Option<f64>,
     pub gpu_throttling: bool,
 
-    // 3. Real-Time Network (Bytes/sec)
+    // 3. Real-Time Network (Bytes/sec + Live Internet Ping ms)
     pub net_in_bps: f64,
     pub net_out_bps: f64,
+    pub net_ping_ms: Option<f64>,
 
     // 4. RAM
     pub ram_spec: String,
@@ -188,8 +190,9 @@ pub struct HwInfoReader {
 impl HwInfoReader {
     pub fn new() -> Self {
         let now = Instant::now();
-        // Prime kernel ETW DXGI/D3D9 background FPS collector immediately
+        // Prime kernel ETW DXGI/D3D9 background FPS collector & live Internet Ping probe immediately
         let _ = query_kernel_etw_fps();
+        let _ = query_live_internet_ping_ms();
         let (cpu_vendor, cpu_brand) = read_cpu_brand_and_vendor();
         let mut r = Self {
             prev_idle: 0,
@@ -262,6 +265,7 @@ impl HwInfoReader {
         self.sample_network_rates();
         snap.net_in_bps = self.last_net_in_bps;
         snap.net_out_bps = self.last_net_out_bps;
+        snap.net_ping_ms = query_live_internet_ping_ms();
 
         self.sample_disk_io_and_temps();
         snap.disk_read_bps = self.last_disk_read_bps;

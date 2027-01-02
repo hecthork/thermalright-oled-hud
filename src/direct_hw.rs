@@ -2072,3 +2072,306 @@ pub fn query_physical_disk_volume_letters() -> HashMap<u8, String> {
         })
         .collect()
 }
+
+// =============================================================================
+// 6. WIN32 JOB OBJECT ANTI-ZOMBIE GUARD (dh-fwd.exe / ffmpeg.exe) & LIVE PING
+// =============================================================================
+
+#[repr(C)]
+struct JobObjectBasicLimitInfo {
+    per_process_user_time_limit: i64,
+    per_job_user_time_limit: i64,
+    limit_flags: u32,
+    _pad0: u32,
+    minimum_working_set_size: usize,
+    maximum_working_set_size: usize,
+    active_process_limit: u32,
+    _pad1: u32,
+    affinity: usize,
+    priority_class: u32,
+    scheduling_class: u32,
+}
+
+#[repr(C)]
+struct JobIoCounters {
+    read_op_count: u64,
+    write_op_count: u64,
+    other_op_count: u64,
+    read_transfer_count: u64,
+    write_transfer_count: u64,
+    other_transfer_count: u64,
+}
+
+#[repr(C)]
+struct JobObjectExtendedLimitInfo {
+    basic: JobObjectBasicLimitInfo,
+    io_info: JobIoCounters,
+    process_memory_limit: usize,
+    job_memory_limit: usize,
+    peak_process_memory_used: usize,
+    peak_job_memory_used: usize,
+}
+
+const _: [(); 144] = [(); std::mem::size_of::<JobObjectExtendedLimitInfo>()];
+
+const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: i32 = 9;
+const JOB_OBJECT_LIMIT_BREAKAWAY_OK: u32 = 0x0000_0800;
+const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x0000_2000;
+
+/// Attaches a spawned child process (`dh-fwd.exe`, `ffmpeg.exe`, etc.) to a nested Win32 Job Object
+/// configured with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` so the Windows kernel automatically terminates
+/// all child processes immediately if our app exits, crashes, or is force-killed during an update!
+pub fn assign_child_to_kill_on_close_job(child: &std::process::Child) {
+    use std::os::windows::io::AsRawHandle;
+    type CreateJobFn = unsafe extern "system" fn(*const c_void, *const u16) -> HANDLE;
+    type SetJobInfoFn = unsafe extern "system" fn(HANDLE, i32, *const c_void, u32) -> BOOL;
+    type AssignJobFn = unsafe extern "system" fn(HANDLE, HANDLE) -> BOOL;
+
+    static JOB_HANDLE: OnceLock<usize> = OnceLock::new();
+    let job_raw = *JOB_HANDLE.get_or_init(|| unsafe {
+        let k32 = to_wide("kernel32.dll");
+        let h_k32 = GetModuleHandleW(k32.as_ptr());
+        if h_k32.is_null() {
+            return 0;
+        }
+        let p_create = GetProcAddress(h_k32, b"CreateJobObjectW\0".as_ptr());
+        let p_set = GetProcAddress(h_k32, b"SetInformationJobObject\0".as_ptr());
+        if p_create.is_null() || p_set.is_null() {
+            return 0;
+        }
+        let create_job: CreateJobFn = std::mem::transmute(p_create);
+        let set_job: SetJobInfoFn = std::mem::transmute(p_set);
+        let h_job = create_job(null(), null());
+        if h_job.is_null() {
+            return 0;
+        }
+        let mut info: JobObjectExtendedLimitInfo = std::mem::zeroed();
+        info.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        if set_job(
+            h_job,
+            JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+            &info as *const _ as *const c_void,
+            std::mem::size_of::<JobObjectExtendedLimitInfo>() as u32,
+        ) == 0
+        {
+            let _ = CloseHandle(h_job);
+            return 0;
+        }
+        h_job as usize
+    });
+
+    if job_raw == 0 {
+        return;
+    }
+    unsafe {
+        let k32 = to_wide("kernel32.dll");
+        let h_k32 = GetModuleHandleW(k32.as_ptr());
+        if !h_k32.is_null() {
+            let p_assign = GetProcAddress(h_k32, b"AssignProcessToJobObject\0".as_ptr());
+            if !p_assign.is_null() {
+                let assign_fn: AssignJobFn = std::mem::transmute(p_assign);
+                let _ = assign_fn(job_raw as HANDLE, child.as_raw_handle() as HANDLE);
+            }
+        }
+    }
+}
+
+/// Cleans up any leftover orphan `dh-fwd.exe` processes whose parent process no longer exists
+/// (e.g. left behind by an older build before Job Object protection), without touching any `dh-fwd.exe`
+/// owned by a currently running parent process!
+pub fn cleanup_orphan_dh_fwd_processes() {
+    const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
+    #[repr(C)]
+    struct ProcEntry32W {
+        dw_size: u32,
+        cnt_usage: u32,
+        th32_process_id: u32,
+        th32_default_heap_id: usize,
+        th32_module_id: u32,
+        cnt_threads: u32,
+        th32_parent_process_id: u32,
+        pc_pri_class_base: i32,
+        dw_flags: u32,
+        sz_exe_file: [u16; 260],
+    }
+    type SnapFn = unsafe extern "system" fn(u32, u32) -> HANDLE;
+    type FirstFn = unsafe extern "system" fn(HANDLE, *mut ProcEntry32W) -> BOOL;
+    type NextFn = unsafe extern "system" fn(HANDLE, *mut ProcEntry32W) -> BOOL;
+
+    unsafe {
+        let k32 = to_wide("kernel32.dll");
+        let h_k32 = GetModuleHandleW(k32.as_ptr());
+        if h_k32.is_null() {
+            return;
+        }
+        let p_snap = GetProcAddress(h_k32, b"CreateToolhelp32Snapshot\0".as_ptr());
+        let p_first = GetProcAddress(h_k32, b"Process32FirstW\0".as_ptr());
+        let p_next = GetProcAddress(h_k32, b"Process32NextW\0".as_ptr());
+        if p_snap.is_null() || p_first.is_null() || p_next.is_null() {
+            return;
+        }
+        let snap_fn: SnapFn = std::mem::transmute(p_snap);
+        let first_fn: FirstFn = std::mem::transmute(p_first);
+        let next_fn: NextFn = std::mem::transmute(p_next);
+
+        let h_snap = snap_fn(TH32CS_SNAPPROCESS, 0);
+        if h_snap.is_null() || h_snap == INVALID_HANDLE_VALUE {
+            return;
+        }
+
+        let mut live_pids = std::collections::HashSet::with_capacity(256);
+        let mut dh_candidates: Vec<(u32, u32)> = Vec::new();
+
+        let mut pe: ProcEntry32W = std::mem::zeroed();
+        pe.dw_size = std::mem::size_of::<ProcEntry32W>() as u32;
+        if first_fn(h_snap, &mut pe) != 0 {
+            loop {
+                live_pids.insert(pe.th32_process_id);
+                let len = pe
+                    .sz_exe_file
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(pe.sz_exe_file.len());
+                let name = String::from_utf16_lossy(&pe.sz_exe_file[..len]);
+                if name.eq_ignore_ascii_case("dh-fwd.exe") {
+                    dh_candidates.push((pe.th32_process_id, pe.th32_parent_process_id));
+                }
+                if next_fn(h_snap, &mut pe) == 0 {
+                    break;
+                }
+            }
+        }
+        let _ = CloseHandle(h_snap);
+
+        for (pid, parent_pid) in dh_candidates {
+            if parent_pid == 0 || !live_pids.contains(&parent_pid) {
+                let h_proc = OpenProcess(PROCESS_TERMINATE, 0, pid);
+                if !h_proc.is_null() {
+                    let _ = TerminateProcess(h_proc, 1);
+                    let _ = CloseHandle(h_proc);
+                }
+            }
+        }
+    }
+}
+
+/// Non-blocking live Internet latency (`Ping ms`) sampled every 2.0s on a lightweight background thread
+/// via `iphlpapi.dll` `IcmpSendEcho` (`< 32 bytes / 2s`, zero subprocesses, zero main-thread latency),
+/// with automatic TCP DNS connect-RTT fallback if ICMP is filtered by an upstream firewall.
+pub fn query_live_internet_ping_ms() -> Option<f64> {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    const PING_UNKNOWN: u32 = u32::MAX;
+    static LATEST_TENTHS_MS: OnceLock<Arc<AtomicU32>> = OnceLock::new();
+
+    let cell = LATEST_TENTHS_MS.get_or_init(|| {
+        let shared = Arc::new(AtomicU32::new(PING_UNKNOWN));
+        let bg = Arc::clone(&shared);
+        let _ = std::thread::Builder::new()
+            .name("LiveNetPing".to_string())
+            .spawn(move || {
+                type IcmpCreateFn = unsafe extern "system" fn() -> HANDLE;
+                type IcmpCloseFn = unsafe extern "system" fn(HANDLE) -> BOOL;
+                type IcmpSendFn = unsafe extern "system" fn(
+                    HANDLE,
+                    u32,
+                    *const u8,
+                    u16,
+                    *const c_void,
+                    *mut u8,
+                    u32,
+                    u32,
+                ) -> u32;
+
+                let icmp_fns: Option<(IcmpCreateFn, IcmpSendFn, IcmpCloseFn)> = unsafe {
+                    let h = LoadLibraryA(b"iphlpapi.dll\0".as_ptr());
+                    if h.is_null() {
+                        None
+                    } else {
+                        let p1 = GetProcAddress(h, b"IcmpCreateFile\0".as_ptr());
+                        let p2 = GetProcAddress(h, b"IcmpSendEcho\0".as_ptr());
+                        let p3 = GetProcAddress(h, b"IcmpCloseHandle\0".as_ptr());
+                        if p1.is_null() || p2.is_null() || p3.is_null() {
+                            None
+                        } else {
+                            Some((
+                                std::mem::transmute(p1),
+                                std::mem::transmute(p2),
+                                std::mem::transmute(p3),
+                            ))
+                        }
+                    }
+                };
+
+                let h_icmp = icmp_fns
+                    .map(|(create_fn, _, _)| unsafe { create_fn() })
+                    .filter(|&h| !h.is_null() && h != INVALID_HANDLE_VALUE);
+
+                let payload = *b"HUD_PING";
+                // 1.1.1.1 and 8.8.8.8 in network byte order (both palindromic IPv4s!)
+                let targets_ip: [u32; 2] = [0x0101_0101, 0x0808_0808];
+
+                loop {
+                    let mut measured_ms: Option<f64> = None;
+
+                    if let (Some(h), Some((_, send_fn, _))) = (h_icmp, icmp_fns) {
+                        for &ip in &targets_ip {
+                            let mut reply = [0u8; 128];
+                            let t0 = Instant::now();
+                            let count = unsafe {
+                                send_fn(
+                                    h,
+                                    ip,
+                                    payload.as_ptr(),
+                                    payload.len() as u16,
+                                    null(),
+                                    reply.as_mut_ptr(),
+                                    reply.len() as u32,
+                                    1100,
+                                )
+                            };
+                            let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+                            if count > 0 {
+                                let status = u32::from_ne_bytes([reply[4], reply[5], reply[6], reply[7]]);
+                                if status == 0 {
+                                    let os_rtt =
+                                        u32::from_ne_bytes([reply[8], reply[9], reply[10], reply[11]]) as f64;
+                                    let rtt = if elapsed_ms >= 0.3 && elapsed_ms <= 1200.0 {
+                                        elapsed_ms
+                                    } else {
+                                        os_rtt.max(0.5)
+                                    };
+                                    measured_ms = Some(rtt);
+                                    break;
+                                }
+                            }
+                        }
+                    }
+
+                    // Fallback to TCP connect RTT on 1.1.1.1:53 if ICMP echo is filtered
+                    if measured_ms.is_none() {
+                        if let Ok(addr) = "1.1.1.1:53".parse::<std::net::SocketAddr>() {
+                            let t0 = Instant::now();
+                            if std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(1100)).is_ok() {
+                                measured_ms = Some((t0.elapsed().as_secs_f64() * 1000.0).max(0.5));
+                            }
+                        }
+                    }
+
+                    let encoded = match measured_ms {
+                        Some(ms) => ((ms * 10.0).round() as u32).clamp(1, 99_999),
+                        None => PING_UNKNOWN,
+                    };
+                    bg.store(encoded, Ordering::Relaxed);
+                    std::thread::sleep(Duration::from_millis(2000));
+                }
+            });
+        shared
+    });
+
+    let raw = cell.load(Ordering::Relaxed);
+    if raw == PING_UNKNOWN {
+        None
+    } else {
+        Some((raw as f64) / 10.0)
+    }
+}

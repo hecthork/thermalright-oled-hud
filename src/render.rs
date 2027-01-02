@@ -285,6 +285,58 @@ impl OledRenderer {
         &self.pixmap
     }
 
+    /// Renders ONLY a high-visibility Coral-Red Floating Emergency Pill over a fullscreen camera/video frame
+    /// when the user hid the main HUD (`Ctrl+Alt+Up` or fullscreen mode) AND a Critical PC hardware alert occurs!
+    pub fn render_video_critical_alert_only(
+        &mut self,
+        video_rgba: &[u8],
+        s: &TelemetrySnapshot,
+        width: u32,
+        height: u32,
+    ) -> &Pixmap {
+        if self.pixmap.width() != width || self.pixmap.height() != height {
+            if let Some(pm) = Pixmap::new(width, height) {
+                self.pixmap = pm;
+            }
+        }
+        let dst = self.pixmap.data_mut();
+        if video_rgba.len() == dst.len() {
+            dst.copy_from_slice(video_rgba);
+        } else {
+            dst.fill(0);
+            for px in dst.chunks_exact_mut(4) {
+                px[3] = 255;
+            }
+        }
+        if s.alert_level == AlertLevel::Critical {
+            let u = (width as f32 / 1600.0).min(height as f32 / 720.0).clamp(0.25, 2.5);
+            self.scale = u;
+            let vw = width as f32 / u;
+            let msg = format!(
+                "¡ALERTA CRÍTICA PC!  {}  ·  {}  ·  CPU {}  ·  GPU {}",
+                s.status_code,
+                s.status_detail,
+                s.cpu_temp_c.map(|t| format!("{:.0}°C", t)).unwrap_or_else(|| "--".into()),
+                s.gpu_temp_c.map(|t| format!("{:.0}°C", t)).unwrap_or_else(|| "--".into()),
+            );
+            let pw = (self.measure_text(&msg, 18.0, true) + 64.0).clamp(420.0, vw - 40.0);
+            let px = (vw - pw) * 0.5;
+            let py = 14.0;
+            self.fill_and_stroke_rrect(
+                px,
+                py,
+                pw,
+                48.0,
+                14.0,
+                Color::from_rgba8(68, 8, 22, 236),
+                Some((Color::from_rgba8(255, 56, 104, 255), 2.8)),
+            );
+            self.draw_text_centered_fit(&msg, px + 18.0, py + 13.0, pw - 36.0, 18.0, true, [255, 240, 245]);
+            self.scale = 1.0;
+        }
+        &self.pixmap
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn dispatch_hud(
         &mut self,
@@ -794,6 +846,9 @@ impl OledRenderer {
             true,
             [125, 211, 252],
         );
+        let (ping_txt, ping_rgb) = format_ping_badge(s);
+        let ping_w = self.measure_text(&ping_txt, 12.5, true);
+        self.draw_text(&ping_txt, net_x + net_w - cut_t - 12.0 - ping_w, net_y + 7.0, 12.5, true, ping_rgb);
 
         let mid_net_x = net_x + net_w * 0.5;
         self.stroke_line(
@@ -1241,7 +1296,10 @@ impl OledRenderer {
         let r1_y = 6.0 + sy;
         let r1_h = 122.0;
         self.fill_and_stroke_rrect(pad_l, r1_y, half_w, r1_h, 10.0, bg, Some(border));
-        self.draw_text_centered_fit("RED EN TIEMPO REAL // DATA IN & OUT", pad_l, r1_y + 8.0, half_w, 14.0, true, [245, 248, 255]);
+        self.draw_text("RED EN TIEMPO REAL // DATA IN & OUT", pad_l + 18.0, r1_y + 8.0, 13.5, true, [245, 248, 255]);
+        let (p1_txt, p1_rgb) = format_ping_badge(s);
+        let p1_w = self.measure_text(&p1_txt, 13.0, true);
+        self.draw_text(&p1_txt, pad_l + half_w - 18.0 - p1_w, r1_y + 8.0, 13.0, true, p1_rgb);
 
         let in_txt = format_rate_dynamic(s.net_in_bps);
         let out_txt = format_rate_dynamic(s.net_out_bps);
@@ -1678,6 +1736,9 @@ impl OledRenderer {
         let net_top = top_y + 340.0;
         self.stroke_line(c2_x + 16.0, net_top, c2_x + col_w - 16.0, net_top, Color::from_rgba8(54, 82, 114, 150), 1.0);
         self.draw_text("TRÁFICO DE RED // TIEMPO REAL", c2_x + 18.0, net_top + 12.0, 13.5, true, cyan);
+        let (p2_txt, p2_rgb) = format_ping_badge(s);
+        let p2_w = self.measure_text(&p2_txt, 12.5, true);
+        self.draw_text(&p2_txt, c2_x + col_w - 18.0 - p2_w, net_top + 12.0, 12.5, true, p2_rgb);
 
         let half_c2 = (col_w - 48.0) * 0.5;
         let in_rate = format_rate_dynamic(s.net_in_bps);
@@ -1976,6 +2037,9 @@ impl OledRenderer {
             Some(cyan),
         );
         self.draw_text("DATA STREAM // RED EN VIVO", net_col_x + 18.0, body_y + 12.0, 14.0, true, cyan_rgb);
+        let (p3_txt, p3_rgb) = format_ping_badge(s);
+        let p3_w = self.measure_text(&p3_txt, 12.5, true);
+        self.draw_text(&p3_txt, net_col_x + mid_w - 18.0 - p3_w, body_y + 13.0, 12.5, true, p3_rgb);
 
         let (in_n, in_u) = split_rate_num_unit(s.net_in_bps);
         self.draw_text("DATA IN (DESCARGA)", net_col_x + 18.0, body_y + 46.0, 13.5, true, [155, 225, 255]);
@@ -2236,11 +2300,12 @@ impl OledRenderer {
             [214, 178, 255],
         );
 
+        let (p5_txt, _) = format_ping_badge(s);
         self.draw_hud_cell(
             col_x[3] + 12.0,
             bar_y + 4.0,
             col_w[3] - 22.0,
-            "RED // IN · OUT",
+            &format!("RED // {}", p5_txt),
             [56, 189, 248],
             &format!("↓ {}", format_rate_dynamic(s.net_in_bps)),
             23.0,
@@ -2537,10 +2602,13 @@ impl OledRenderer {
         self.draw_text_fit(&format!("{} · {}", v_lbl6, s.gpu_name), pad_l + 16.0, bot_y + 136.0, w_ram - 32.0, 12.0, true, [208, 180, 255]);
         self.draw_segmented_bar(pad_l + 16.0, bot_y + 158.0, w_ram - 32.0, 8.5, 24, (vu_gb / vt_gb).clamp(0.0, 1.0) as f32, vio_rgb, em_rgb);
 
-        // 3B. Live Network IN & OUT
+        // 3B. Live Network IN & OUT + Live Ping Latency
         let nx = pad_l + w_ram + gap;
         self.fill_and_stroke_rrect(nx, bot_y, w_net, bot_h, 14.0, glass_bg, Some(border));
-        self.draw_text("RED EN TIEMPO REAL // DESCARGA & SUBIDA", nx + 16.0, bot_y + 10.0, 12.5, true, slate);
+        self.draw_text("RED EN TIEMPO REAL // IN & OUT", nx + 16.0, bot_y + 10.0, 12.5, true, slate);
+        let (p6_txt, p6_rgb) = format_ping_badge(s);
+        let p6_w = self.measure_text(&p6_txt, 12.5, true);
+        self.draw_text(&p6_txt, nx + w_net - 16.0 - p6_w, bot_y + 10.0, 12.5, true, p6_rgb);
         let half_net = (w_net - 42.0) * 0.5;
         self.draw_text("↓ DATA IN", nx + 16.0, bot_y + 34.0, 11.5, true, cyan_rgb);
         self.draw_text_fit(&format_rate_dynamic(s.net_in_bps), nx + 16.0, bot_y + 52.0, half_net, 32.0, true, ice);
@@ -3540,6 +3608,22 @@ fn color_to_rgb(c: Color) -> [u8; 3] {
         (c.green() * 255.0) as u8,
         (c.blue() * 255.0) as u8,
     ]
+}
+
+fn format_ping_badge(s: &TelemetrySnapshot) -> (String, [u8; 3]) {
+    match s.net_ping_ms {
+        Some(ms) if ms < 40.0 => (
+            if ms < 10.0 {
+                format!("PING: {:.1} ms", ms)
+            } else {
+                format!("PING: {:.0} ms", ms)
+            },
+            [32, 248, 172],
+        ),
+        Some(ms) if ms <= 100.0 => (format!("PING: {:.0} ms", ms), [255, 198, 48]),
+        Some(ms) => (format!("PING: {:.0} ms", ms), [255, 72, 108]),
+        None => ("PING: -- ms".to_string(), [135, 168, 204]),
+    }
 }
 
 fn truncate(s: &str, max_chars: usize) -> String {

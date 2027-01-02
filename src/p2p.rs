@@ -21,6 +21,7 @@ pub struct CameraChannel {
 
 pub struct DahuaP2pTunnel {
     child: Option<Child>,
+    shared_external: bool,
     sdk_ready: AtomicBool,
     pub serial: String,
     pub sdk_port: u16,
@@ -32,6 +33,23 @@ impl DahuaP2pTunnel {
         let serial = serial.trim();
         if serial.is_empty() {
             return Err("nvr_serial está vacío en config.toml".to_string());
+        }
+
+        // First reap any dead-parent orphan dh-fwd.exe left behind by forced restarts/updates!
+        crate::direct_hw::cleanup_orphan_dh_fwd_processes();
+
+        // If our companion app (modo-smartphone.exe) already owns an active dh-fwd.exe on 18777,
+        // share 18777/18554 peacefully instead of spawning a second conflicting P2P relay!
+        let sdk_addr: SocketAddr = format!("127.0.0.1:{}", LOCAL_P2P_SDK_PORT).parse().unwrap();
+        if TcpStream::connect_timeout(&sdk_addr, Duration::from_millis(35)).is_ok() {
+            return Ok(Self {
+                child: None,
+                shared_external: true,
+                sdk_ready: AtomicBool::new(true),
+                serial: serial.to_string(),
+                sdk_port: LOCAL_P2P_SDK_PORT,
+                local_port: LOCAL_P2P_RTSP_PORT,
+            });
         }
 
         let exe = find_dh_fwd().ok_or_else(|| "No se encontró dh-fwd.exe junto a hwinfo-oled.exe".to_string())?;
@@ -65,10 +83,12 @@ impl DahuaP2pTunnel {
             .spawn()
             .map_err(|e| format!("No se pudo iniciar dh-fwd.exe: {}", e))?;
 
+        // Guarantee kernel-enforced termination of dh-fwd.exe if hwinfo-oled ever exits or crashes!
+        crate::direct_hw::assign_child_to_kill_on_close_job(&child);
+
         // Brief non-blocking check (~250ms max) for local listener bind so UI/OLED loop never stalls;
         // background camera workers connect asynchronously as soon as P2P handshake completes.
         let mut initially_ready = false;
-        let sdk_addr: SocketAddr = format!("127.0.0.1:{}", LOCAL_P2P_SDK_PORT).parse().unwrap();
         let deadline = Instant::now() + Duration::from_millis(250);
         while Instant::now() < deadline {
             if TcpStream::connect_timeout(&sdk_addr, Duration::from_millis(40)).is_ok() {
@@ -80,6 +100,7 @@ impl DahuaP2pTunnel {
 
         Ok(Self {
             child: Some(child),
+            shared_external: false,
             sdk_ready: AtomicBool::new(initially_ready),
             serial: serial.to_string(),
             sdk_port: LOCAL_P2P_SDK_PORT,
@@ -105,6 +126,9 @@ impl DahuaP2pTunnel {
     pub fn is_alive(&mut self) -> bool {
         if let Some(c) = self.child.as_mut() {
             matches!(c.try_wait(), Ok(None))
+        } else if self.shared_external {
+            let addr: SocketAddr = format!("127.0.0.1:{}", self.sdk_port).parse().unwrap();
+            TcpStream::connect_timeout(&addr, Duration::from_millis(15)).is_ok()
         } else {
             false
         }

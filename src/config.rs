@@ -88,6 +88,10 @@ pub struct AppConfig {
     pub jpeg_quality: u8,
     /// Desplazamiento sutil de píxeles (±3 px) cada 2 minutos en modo dashboard
     pub anti_burn_in: bool,
+    /// Permite activar o pausar los atajos globales Ctrl+Alt+Flechas en esta aplicación independientemente de Modo Smartphone
+    pub hotkeys_enabled: bool,
+    /// Cambio automático de HUD al abrir un juego 3D ("off", "hud6", "hud4") y retorno automático al cerrar el juego
+    pub auto_game_hud: String,
     /// Orden personalizado de cámaras al pulsar Ctrl+Alt+Flecha Izq/Der (ej. ["rtsp:1", "p2p:5", "p2p:1"])
     pub camera_order: Vec<String>,
     /// Cámaras que se mantienen preconectadas en Sub-Stream en RAM para cambio instantáneo (< 50 ms)
@@ -123,6 +127,8 @@ impl Default for AppConfig {
             brightness: 80,
             jpeg_quality: 78,
             anti_burn_in: true,
+            hotkeys_enabled: true,
+            auto_game_hud: "off".to_string(),
             camera_order: Vec::new(),
             preloaded_cameras: Vec::new(),
             disabled_cameras: Vec::new(),

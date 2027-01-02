@@ -1,3 +1,4 @@
+use crate::cam_config_dlg::{open_p2p_rtsp_config_dialog, P2pRtspConfigData};
 use crate::cam_manager::open_camera_manager;
 use crate::config::{AppConfig, CameraId, CustomCamera};
 use crate::p2p::CameraChannel;
@@ -69,6 +70,9 @@ const ID_BRI_40: usize = 304;
 const ID_TOGGLE_BURNIN: usize = 401;
 const ID_TOGGLE_AUTOSTART: usize = 402;
 const ID_TOGGLE_MIRROR_SLEEP: usize = 403;
+const ID_TOGGLE_HOTKEYS: usize = 404;
+const ID_TOGGLE_AUTO_GAME_HUD: usize = 405;
+const ID_OPEN_VISUAL_CAM_CFG: usize = 406;
 const ID_OPEN_CONFIG: usize = 501;
 const ID_OPEN_LOG: usize = 502;
 pub const ID_CAPTURE_OPEN: usize = 503;
@@ -466,6 +470,9 @@ unsafe fn show_context_menu(hwnd: HWND) {
     let w_aud = to_wide("🔊 Reproducir Audio de Cámara (#1) en Parlantes de PC");
     let _ = AppendMenuW(menu, aud_flags, ID_TOGGLE_CAM_AUDIO, w_aud.as_ptr());
 
+    let w_vis_cfg = to_wide("⚙ Configurar NVR Dahua P2P y Cámaras RTSP (Ventana Visual)...");
+    let _ = AppendMenuW(menu, MF_STRING, ID_OPEN_VISUAL_CAM_CFG, w_vis_cfg.as_ptr());
+
     // Submenu 2b: Camera Switching Hotkeys (Ctrl+Alt+Arrows), Custom Order List & Optional Carousel
     let car_menu = CreatePopupMenu();
     if !car_menu.is_null() {
@@ -600,6 +607,15 @@ unsafe fn show_context_menu(hwnd: HWND) {
     let w_sleep = to_wide("Apagar OLED con Protector / Apagado de Monitores");
     let _ = AppendMenuW(menu, sleep_flags, ID_TOGGLE_MIRROR_SLEEP, w_sleep.as_ptr());
 
+    let hk_flags = MF_STRING | if st.config.hotkeys_enabled { MF_CHECKED } else { 0 };
+    let w_hk = to_wide("⌨ Atajos Globales Ctrl+Alt+Flechas Activos en esta App");
+    let _ = AppendMenuW(menu, hk_flags, ID_TOGGLE_HOTKEYS, w_hk.as_ptr());
+
+    let ag_on = !st.config.auto_game_hud.eq_ignore_ascii_case("off") && !st.config.auto_game_hud.trim().is_empty();
+    let ag_flags = MF_STRING | if ag_on { MF_CHECKED } else { 0 };
+    let w_ag = to_wide("🎮 Auto-Cambiar a HUD 6 (Human Pro) al Abrir Juego 3D");
+    let _ = AppendMenuW(menu, ag_flags, ID_TOGGLE_AUTO_GAME_HUD, w_ag.as_ptr());
+
     let auto_flags = MF_STRING | if is_windows_autostart_enabled() { MF_CHECKED } else { 0 };
     let w_auto = to_wide("Iniciar automáticamente con Windows");
     let _ = AppendMenuW(menu, auto_flags, ID_TOGGLE_AUTOSTART, w_auto.as_ptr());
@@ -667,6 +683,37 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
     if cmd == ID_OPEN_CAM_MANAGER {
         if let Some(state_arc) = (*std::ptr::addr_of!(GLOBAL_STATE)).as_ref() {
             open_camera_manager(Arc::clone(state_arc));
+        }
+        return;
+    }
+    if cmd == ID_OPEN_VISUAL_CAM_CFG {
+        if let Some(state_arc) = (*std::ptr::addr_of!(GLOBAL_STATE)).as_ref() {
+            let init_opt = state_arc.lock().ok().map(|st| P2pRtspConfigData {
+                nvr_label: st.config.nvr_label.clone(),
+                nvr_serial: st.config.nvr_serial.clone(),
+                nvr_user: st.config.nvr_user.clone(),
+                nvr_password: st.config.nvr_password.clone(),
+                rtsp_cameras: st.config.rtsp_cameras.clone(),
+            });
+            if let Some(init_data) = init_opt {
+                let st_cb = Arc::clone(state_arc);
+                open_p2p_rtsp_config_dialog(init_data, move |updated| {
+                    if let Ok(mut st) = st_cb.lock() {
+                        st.config.nvr_label = updated.nvr_label;
+                        st.config.nvr_serial = updated.nvr_serial;
+                        st.config.nvr_user = updated.nvr_user;
+                        st.config.nvr_password = updated.nvr_password;
+                        st.config.rtsp_cameras = updated.rtsp_cameras;
+                        if st.config.active_rtsp_camera > st.config.rtsp_cameras.len().max(1) {
+                            st.config.active_rtsp_camera = 1;
+                        }
+                        let cams_clone = st.cameras.clone();
+                        let _ = st.config.ensure_camera_order_persisted(&cams_clone);
+                        st.config.save();
+                    }
+                    crate::notify_immediate_camera_switch();
+                });
+            }
         }
         return;
     }
@@ -821,6 +868,19 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
         ID_BRI_40 => st.config.brightness = 40,
         ID_TOGGLE_BURNIN => st.config.anti_burn_in = !st.config.anti_burn_in,
         ID_TOGGLE_MIRROR_SLEEP => st.config.mirror_monitor_sleep = !st.config.mirror_monitor_sleep,
+        ID_TOGGLE_HOTKEYS => {
+            st.config.hotkeys_enabled = !st.config.hotkeys_enabled;
+            crate::pc_audio::set_global_hotkeys_enabled(st.config.hotkeys_enabled);
+        }
+        ID_TOGGLE_AUTO_GAME_HUD => {
+            let currently_on = !st.config.auto_game_hud.eq_ignore_ascii_case("off")
+                && !st.config.auto_game_hud.trim().is_empty();
+            st.config.auto_game_hud = if currently_on {
+                "off".to_string()
+            } else {
+                "hud6".to_string()
+            };
+        }
         _ => return,
     }
     st.config.save();

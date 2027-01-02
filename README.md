@@ -10,7 +10,7 @@
 [![SSD Wear](https://img.shields.io/badge/Disk%20Writes-0%20Bytes%2Fsec-00ffa8?style=for-the-badge)](#2-key-benefits--comparison-vs-official-trcc--alternatives)
 [![License](https://img.shields.io/badge/License-MIT-ffd434?style=for-the-badge)](LICENSE)
 
-[**⬇ Download Windows Installer (`v1.3.0 .exe`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.3.0.exe) · [**📦 Download Portable (`v1.3.0 .zip`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.3.0.zip) · [**📖 Screen Anatomy Guide (`①`–`⑫`)**](#4-complete-screen-anatomy--hardware-sensors-used--to-)
+[**⬇ Download Windows Installer (`v1.4.0 .exe`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.4.0.exe) · [**📦 Download Portable (`v1.4.0 .zip`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.4.0.zip) · [**📖 Screen Anatomy Guide (`①`–`⑫`)**](#4-complete-screen-anatomy--hardware-sensors-used--to-)
 
 ![Animated Live Demo: Loop Videos, 3D Gaming FPS + 1% Low, RTSP Streams & 6 Interchangeable HUDs](assets/thermalright_oled_demo.gif)
 
@@ -150,9 +150,9 @@ When you launch any 3D game, the top bar automatically shifts from Desktop `Hz` 
 - **Displays:** Up to **4 physical drives** auto-sorted by tier (**NVMe → SATA SSD → HDD**) with live temperature (`°C`) and per-drive real-time **Read (`R:`) / Write (`W:`)** speeds (`KB/s` & `MB/s`).
 - **Hardware Sensors Used:** Metadata-only Win32 `DeviceIoControl` on `\\.\PhysicalDrive0..7` (`IOCTL_DISK_PERFORMANCE` + `IOCTL_STORAGE_QUERY_PROPERTY` `StorageDeviceTemperatureProperty = 52`) — **never wakes sleeping HDDs**.
 
-#### `⑪` Bottom-Center Trapezoid: `[05] Real-Time Network // DATA IN & DATA OUT`
-- **Displays:** Live download (`↓ DATA IN`) and upload (`↑ DATA OUT`) auto-scaling between `KB/s` and `MB/s` with dual independent history graphs.
-- **Hardware Sensors Used:** `iphlpapi.dll` `GetIfTable`, filtering physical Ethernet/Wi-Fi NICs and deduplicating Windows WFP/QoS virtual filter layers by 6-byte physical MAC address.
+#### `⑪` Bottom-Center Trapezoid: `[05] Real-Time Network // DATA IN, DATA OUT & Live PING (ms)`
+- **Displays:** Live download (`↓ DATA IN`) and upload (`↑ DATA OUT`) auto-scaling between `KB/s` and `MB/s` with dual independent history graphs, plus color-coded **Live Internet Latency (`PING: XX ms` — Green `< 40 ms`, Amber `40–100 ms`, Coral Red `> 100 ms`)**.
+- **Hardware Sensors Used:** `iphlpapi.dll` `GetIfTable` (filtering physical Ethernet/Wi-Fi NICs and deduplicating Windows WFP/QoS virtual filter layers by 6-byte physical MAC address) + non-blocking 2s `IcmpSendEcho` RTT probe (`< 32 bytes / 2s`).
 
 #### `⑫` Open Central Tactical Viewport (`964 × 518 px`)
 - **Displays:** Unobstructed central window for **looping 60fps videos/GIFs**, **live `RTSP` IP cameras**, **remote `Dahua P2P` NVR channels**, or `#000000` pure AMOLED black.
@@ -228,6 +228,11 @@ Monitor your home, studio, or office cameras live on your PC case / desk OLED sc
 - By default, **all camera connections always request lightweight Sub-Stream video** (`rType = 3` on Dahua NetSDK, `subtype=1` on Dahua RTSP, and `/Channels/X02` on Hikvision/ONVIF RTSP with automatic fallback to Main Stream if a single-stream camera lacks a Sub-Stream).
 - Sub-Stream keeps remote internet bandwidth minimal, prevents USB 2.0 frame drops, and decodes instantaneously — while still letting you manually switch to **Main Stream HD** anytime in `x1` mode from the System Tray menu.
 
+### Zero-Decode Standby GOP Preload, Win32 Job Object Guard & Visual Configurator (`v1.4.0`)
+- **`~75%–85%` Lower CPU Usage with Preloaded Cameras:** Standby preloaded cameras (`[✓] Preloaded`) store **only a compressed DHAV GOP ring buffer** (from the latest `0xFD` I-frame Keyframe) in RAM at **`0.0%` CPU decoding**, flushing the cached GOP burst into the decoder in `< 2 ms` on `Ctrl+Alt+Arrow` switch while recycling pre-allocated RGBA frame buffers (`0` per-frame heap allocations).
+- **Win32 Job Object Anti-Zombie Protection & Lazy SDK Unloading:** `dh-fwd.exe` and `ffmpeg.exe` are bound to a kernel `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` handle (eliminating orphan `dh-fwd.exe` processes across crashes or upgrades), and `dhnetsdk.dll` unloads all `~115` internal SDK threads via `CLIENT_Cleanup` whenever Dahua mode is exited.
+- **Visual Dahua P2P & RTSP Camera Configuration Window:** Open **`⚙ Configure Dahua P2P NVR & RTSP Cameras (Visual Window)...`** directly from the System Tray menu to enter NVR P2P credentials (with masked `••••••` password) and add, rename, update, or remove `rtsp://` cameras without ever opening `config.toml` in a text editor.
+
 ### Strict On-Demand Dahua P2P Port Lifecycle & Persistent Sessions (`v1.2.0`)
 - **On-Demand P2P Activation & Automatic Port Closure:** `dh-fwd.exe` and local P2P ports (`18777`, `18554`) are opened **exclusively when a Dahua P2P camera view is active**, and are **100% closed (`0` background processes, `0` listening ports)** the instant you switch to `Pure-Black OLED Dashboard`, `Local Loop Video`, or pure `RTSP` — leaving your remote NVR's cloud P2P connections completely free for mobile apps or our companion Android HUD edition.
 - **Persistent Dahua NetSDK Login Pool (`dhnetsdk.dll` + `dhplay.dll`):** While viewing Dahua cameras, authenticated `CLIENT_LoginEx2` sessions stay pooled in RAM across channel switches with serialized `CLIENT_RealPlayEx` handshakes (`dh-fwd.log` locked to `0 bytes` Read-Only for `0 B/s` SSD wear).
@@ -261,6 +266,10 @@ Open **`⚡ Configure Camera Order & Preload (Ctrl+Alt+◄/►)...`** directly f
   - **`Ctrl + Alt + Left / Right Arrow`:** Instantly steps backward/forward through your custom camera sequence (or shifts the active `x2 / x4 / x6 / x8` mosaic & Slot `#1` audio channel).
   - **`Ctrl + Alt + Up Arrow` *(NEW in `v1.3.0`)*:** **Hides the HUD and maximizes the active background** (IP cameras, `x2/x4/x6/x8` mosaic, loop video, or GIF) to occupy the maximum possible screen area **with 0% aspect-ratio distortion** — automatically computing the optimal aspect-preserving `cols × rows` packing for up to 8 simultaneous cameras with zero stretching.
   - **`Ctrl + Alt + Down Arrow` *(NEW in `v1.3.0`)*:** **Restores the HUD** and returns immediately to your exact previous HUD + aspect state.
+  - **Per-App Global Hotkey Toggle (`hotkeys_enabled`, *NEW in `v1.4.0`*):** Pause or enable `Ctrl + Alt + Arrow` hotkeys in 1 click from the System Tray menu when running alongside the companion Android Smartphone HUD.
+- **Floating Red Emergency Alert Pill & Auto-3D Game HUD Switcher *(NEW in `v1.4.0`)*:**
+  - Even when the HUD is hidden (`Ctrl + Alt + Up` or fullscreen camera/video mode), any **Critical PC hardware alert** (`THROTTLE!`, `CPU ≥ 92°C`, `GPU ≥ 88°C`, critical ATX rail fault) automatically renders a high-contrast **Coral-Red Floating Emergency Pill** at the top of the OLED screen.
+  - Optional **`🎮 Auto-Switch to HUD 6 on 3D Game`** mode automatically displays `HUD 6: Human Pro ★` while gaming and restores your live cameras when the game exits.
 - **Universal Multi-PC Hardware & Multi-Display Resolution Support *(NEW in `v1.3.0`)*:**
   - Automatically detects and displays real hardware names & specs on any PC: **any GPU** (`NVIDIA GeForce`, `AMD Radeon` via `atiadlxx.dll`, `Intel Arc / Iris / UHD` via `DXGI` `IDXGIAdapter3` with real dedicated VRAM size & live usage), **any CPU** (`Intel Core`, `Core Ultra`, `AMD Ryzen`, `Threadripper` + live Win32 `CallNtPowerInformation` boost `GHz`), **real RAM spec** (`SMBIOS Type 17` generation & MT/s speed such as `DDR4-3200` or `DDR5-6000`), **real physical drives** (`PhysicalDrive0..15` mapped to mounted volume letters `[C:]`, `[D:]` + exact capacity `1TB`, `2TB`), and **real primary monitor tag** (`FHD · 1920x1080`, `QHD 2K · 2560x1440`, `UWQHD`, `4K UHD`).
   - Vector resolution auto-scaler adapts every HUD layout cleanly across all `87AD:70DB` USB panel resolutions (`1600×720`, `1920×462`, `1920×440`, `1280×480`, `960×540`, `800×480`, `640×480`, `320×320`) in both landscape and portrait orientations.
@@ -319,7 +328,7 @@ Right-click the tray icon next to your Windows clock to control everything live:
 ## 10. Quick Installation & System Requirements
 
 ### Option 1: Single-File Windows Installer *(Recommended)*
-1. Download **[`Thermalright-OLED-HUD-Setup-v1.3.0.exe`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.3.0.exe)** *(or **[`Thermalright-OLED-HUD-Portable-v1.3.0.zip`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.3.0.zip)**)*.
+1. Download **[`Thermalright-OLED-HUD-Setup-v1.4.0.exe`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.4.0.exe)** *(or **[`Thermalright-OLED-HUD-Portable-v1.4.0.zip`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.4.0.zip)**)*.
 2. Right-click → **Run as administrator** *(recommended so Setup can register UAC-free elevated logon autostart for Kernel ETW FPS and direct `PawnIO` hardware telemetry)*.
 3. Setup installs `thermalright-oled-hud.exe` to `%LOCALAPPDATA%\Programs\Thermalright-OLED-HUD`, **preserves your existing `config.toml` & custom camera order on upgrades** (or generates a clean blank `config.toml` on fresh install), creates Desktop & Start Menu shortcuts, and includes `Uninstall.bat`.
 
@@ -363,6 +372,8 @@ Right-click the tray icon next to your Windows clock to control everything live:
 | `brightness` | `15..100` | `80` | Software brightness percentage. |
 | `jpeg_quality` | `45..95` | `78` | Base JPEG quality (auto-regulated below the `68 KB` SRAM limit for video/cameras). |
 | `anti_burn_in` | `true` / `false` | `true` | `±3 px` orbital pixel-shifting in static `dashboard` mode. |
+| `hotkeys_enabled` | `true` / `false` | `true` | Enables or pauses `Ctrl+Alt+Arrow` global hotkeys in this app independently of Companion Smartphone HUD. |
+| `auto_game_hud` | `"off"`, `"hud6"`, `"hud4"` | `"off"` | Automatically switches to `HUD 6` while a 3D game is running and restores cameras on exit. |
 
 ### Command-Line Flags
 - `thermalright-oled-hud.exe --capture [optional_output.png]` — Captures an exact `1600×720` PNG of the live OLED frame.

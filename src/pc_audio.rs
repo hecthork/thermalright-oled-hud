@@ -46,10 +46,20 @@ static HOOK_LEFT_LATCH: AtomicBool = AtomicBool::new(false);
 static HOOK_RIGHT_LATCH: AtomicBool = AtomicBool::new(false);
 static HOOK_UP_LATCH: AtomicBool = AtomicBool::new(false);
 static HOOK_DOWN_LATCH: AtomicBool = AtomicBool::new(false);
+static GLOBAL_HOTKEYS_ENABLED: AtomicBool = AtomicBool::new(true);
 static HOOK_CALLBACK: OnceLock<Arc<dyn Fn(i32) + Send + Sync + 'static>> = OnceLock::new();
 
+pub fn set_global_hotkeys_enabled(enabled: bool) {
+    GLOBAL_HOTKEYS_ENABLED.store(enabled, Ordering::SeqCst);
+}
+
+#[allow(dead_code)]
+pub fn are_global_hotkeys_enabled() -> bool {
+    GLOBAL_HOTKEYS_ENABLED.load(Ordering::Relaxed)
+}
+
 unsafe extern "system" fn ctrl_alt_arrow_ll_proc(n_code: i32, w_param: usize, l_param: isize) -> isize {
-    if n_code >= 0 && l_param != 0 {
+    if n_code >= 0 && l_param != 0 && GLOBAL_HOTKEYS_ENABLED.load(Ordering::Relaxed) {
         let kb = &*(l_param as *const KBDLLHOOKSTRUCT);
         let vk = kb.vkCode;
         if vk == VK_LEFT || vk == VK_RIGHT || vk == VK_UP || vk == VK_DOWN {
@@ -354,6 +364,7 @@ fn run_rtsp_waveout_loop(
         let Ok(mut child) = cmd.spawn() else {
             continue;
         };
+        crate::direct_hw::assign_child_to_kill_on_close_job(&child);
         if let Ok(mut g) = pid_slot.lock() {
             *g = Some(child.id());
         }

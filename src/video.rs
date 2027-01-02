@@ -748,8 +748,12 @@ fn run_dahua_worker(
 ) -> bool {
     let use_sub = substream_pref || parsed.substream_from_url;
     let slot_sink = Arc::clone(slot);
-    let sink: FrameSink = Arc::new(move |rgba: Vec<u8>| {
-        let _ = push_latest_frame(&slot_sink, rgba);
+    let sink: FrameSink = Arc::new(move |rgba: Vec<u8>| push_latest_frame(&slot_sink, rgba));
+    let slot_touch = Arc::clone(slot);
+    let touch_alive: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+        if let Ok(mut g) = slot_touch.0.lock() {
+            g.last_recv = Instant::now();
+        }
     });
 
     match DahuaSdkSession::connect(
@@ -768,6 +772,7 @@ fn run_dahua_worker(
         stop_bg,
         want_audio.load(Ordering::Relaxed),
         sink,
+        touch_alive,
     ) {
         Ok((session, wake_fn)) => {
             if let Ok(mut wh) = wake_hook.lock() {
@@ -991,7 +996,9 @@ fn spawn_ffmpeg_child(
         .stderr(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW);
 
-    cmd.spawn().map_err(|e| format!("Error iniciando ffmpeg: {}", e))
+    let child = cmd.spawn().map_err(|e| format!("Error iniciando ffmpeg: {}", e))?;
+    crate::direct_hw::assign_child_to_kill_on_close_job(&child);
+    Ok(child)
 }
 
 fn read_exact_or_eof(r: &mut impl Read, mut buf: &mut [u8]) -> bool {

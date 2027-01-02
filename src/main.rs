@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 
+mod cam_config_dlg;
 mod cam_manager;
 mod config;
 mod dahua_sdk;
@@ -16,7 +17,7 @@ mod win32;
 use config::{AppConfig, AspectMode, CameraId, HudStyle};
 use dahua_sdk::{
     invalidate_host_logins, is_dahua_sdk_available, logout_all_pooled_sessions,
-    stop_all_dahua_audio, take_p2p_tunnel_heal_needed,
+    stop_all_dahua_audio, suspend_dahua_sdk_if_idle, take_p2p_tunnel_heal_needed,
 };
 use hwinfo::HwInfoReader;
 use p2p::{load_smartpss_cameras, CameraChannel, DahuaP2pTunnel, LOCAL_P2P_SDK_PORT};
@@ -179,6 +180,7 @@ fn run_daemon() {
         }
     }
 
+    pc_audio::set_global_hotkeys_enabled(initial_cfg.hotkeys_enabled);
     log_line(&format!(
         "Iniciando hwinfo-oled. mode={}, fps={}, rtsp_cams={}, active_rtsp={}, smartpss_cams={}",
         initial_cfg.mode,
@@ -268,6 +270,9 @@ fn run_daemon() {
     let mut oled_is_blanked = false;
     let mut blank_since: Option<Instant> = None;
     let mut black_packet_cache: Option<(u32, u32, Vec<u8>)> = None;
+    let mut game_3d_ticks: u32 = 0;
+    let mut desktop_ticks: u32 = 10;
+    let mut auto_game_active = false;
 
     while !stop_flag.load(Ordering::Relaxed) {
         let frame_start = Instant::now();
@@ -283,6 +288,19 @@ fn run_daemon() {
         if sensor_timer.elapsed() >= Duration::from_millis(500) {
             snapshot = hwinfo.read(false);
             renderer.record_sample(&snapshot);
+            if snapshot.fps_3d.filter(|&f| f > 1.0).is_some() {
+                game_3d_ticks = game_3d_ticks.saturating_add(1);
+                desktop_ticks = 0;
+                if game_3d_ticks >= 2 {
+                    auto_game_active = true;
+                }
+            } else {
+                desktop_ticks = desktop_ticks.saturating_add(1);
+                game_3d_ticks = 0;
+                if desktop_ticks >= 8 {
+                    auto_game_active = false;
+                }
+            }
             sensor_seq = sensor_seq.wrapping_add(1);
             sensor_timer = Instant::now();
         }
@@ -302,6 +320,7 @@ fn run_daemon() {
             if dir_changed {
                 if let Ok(mut st) = shared_state.lock() {
                     if st.config.try_reload_if_changed(&mut last_cfg_mtime) {
+                        pc_audio::set_global_hotkeys_enabled(st.config.hotkeys_enabled);
                         log_line(&format!(
                             "Config recargada: mode={}, hud={}, rtsp_idx={}/{}, cam_ch={}, fps={}, hole_mask={}",
                             st.config.mode,
@@ -321,10 +340,23 @@ fn run_daemon() {
             cfg_check_timer = Instant::now();
         }
 
-        let cfg = shared_state
+        let mut cfg = shared_state
             .lock()
             .map(|s| s.config.clone())
             .unwrap_or_default();
+        pc_audio::set_global_hotkeys_enabled(cfg.hotkeys_enabled);
+
+        // Optional Automatic 3D Game HUD Override (in-RAM only, never overwrites saved config.toml!)
+        let auto_hud_key = cfg.auto_game_hud.trim().to_ascii_lowercase();
+        if auto_game_active && !auto_hud_key.is_empty() && auto_hud_key != "off" {
+            cfg.hud_style = auto_hud_key;
+            cfg.mode = match cfg.mode.as_str() {
+                "camera" => "camera_hud".to_string(),
+                "rtsp" => "rtsp_hud".to_string(),
+                "video" => "video_hud".to_string(),
+                other => other.to_string(),
+            };
+        }
 
         // Optional Camera Carousel (0 = Disabled by default; only rotates when user explicitly activates 15/30/60s)
         if cfg.camera_carousel_sec >= 5
@@ -538,6 +570,9 @@ fn run_daemon() {
                 p2p_tunnel = None;
                 invalidate_host_logins("127.0.0.1", LOCAL_P2P_SDK_PORT);
                 log_line("Fondo distinto a Dahua P2P -> túnel y puertos P2P Dahua (18777/18554) cerrados y liberados.");
+            }
+            if video_stream.is_none() && preload_pool.is_empty() && mosaic_pool.is_empty() {
+                suspend_dahua_sdk_if_idle();
             }
         }
 
@@ -931,11 +966,18 @@ fn run_daemon() {
                     None
                 } else {
                     let pkt = if !show_hud {
+                        let src_rgba = if snapshot.alert_level == hwinfo::AlertLevel::Critical {
+                            renderer
+                                .render_video_critical_alert_only(v_rgba, &snapshot, canvas_w, canvas_h)
+                                .data()
+                        } else {
+                            v_rgba
+                        };
                         if cap_mode_pending != 0 {
-                            raw_video_frame_for_capture = Some(v_rgba.to_vec());
+                            raw_video_frame_for_capture = Some(src_rgba.to_vec());
                         }
                         ThermalrightUsb::encode_rgba_packet(
-                            v_rgba,
+                            src_rgba,
                             canvas_w,
                             canvas_h,
                             wire_w,

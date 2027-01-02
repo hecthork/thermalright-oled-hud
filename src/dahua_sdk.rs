@@ -63,6 +63,7 @@ type DecCb = unsafe extern "system" fn(
 
 struct DahuaFns {
     client_init: unsafe extern "system" fn(*const c_void, usize) -> BOOL,
+    client_cleanup: Option<unsafe extern "system" fn()>,
     client_set_connect_time: Option<unsafe extern "system" fn(i32, i32)>,
     client_login_ex2: unsafe extern "system" fn(
         *const u8,
@@ -142,6 +143,7 @@ fn dahua_fns() -> Result<&'static DahuaFns, String> {
 
         let fns = DahuaFns {
             client_init: sym!(h_net, "CLIENT_Init"),
+            client_cleanup: opt_sym!(h_net, "CLIENT_Cleanup"),
             client_set_connect_time: opt_sym!(h_net, "CLIENT_SetConnectTime"),
             client_login_ex2: sym!(h_net, "CLIENT_LoginEx2"),
             client_logout: sym!(h_net, "CLIENT_Logout"),
@@ -164,21 +166,64 @@ fn dahua_fns() -> Result<&'static DahuaFns, String> {
             play_close_stream: sym!(h_play, "PLAY_CloseStream"),
         };
 
-        let _ = (fns.client_init)(std::ptr::null(), 0);
-        if let Some(set_t) = fns.client_set_connect_time {
-            // Fast 2.5s single-attempt timeout so a stale P2P relay is detected & healed in seconds, not 45s!
-            set_t(2500, 1);
-        }
-
         Ok(fns)
     })
     .as_ref()
     .map_err(|e| e.clone())
 }
 
-/// True when SmartPSS's native `dhnetsdk.dll` + `dhplay.dll` are installed and loaded on this PC.
+fn sdk_active_lock() -> &'static Mutex<bool> {
+    static ACTIVE: OnceLock<Mutex<bool>> = OnceLock::new();
+    ACTIVE.get_or_init(|| Mutex::new(false))
+}
+
+fn ensure_dahua_sdk_initialized() -> Result<&'static DahuaFns, String> {
+    let fns = dahua_fns()?;
+    if let Ok(mut active) = sdk_active_lock().lock() {
+        if !*active {
+            unsafe {
+                let _ = (fns.client_init)(std::ptr::null(), 0);
+                if let Some(set_t) = fns.client_set_connect_time {
+                    // Fast 2.5s single-attempt timeout so a stale P2P relay is detected & healed in seconds, not 45s!
+                    set_t(2500, 1);
+                }
+            }
+            *active = true;
+        }
+    }
+    Ok(fns)
+}
+
+/// Completely unloads `dhnetsdk.dll` internal worker threads (~115 threads) via `CLIENT_Cleanup`
+/// whenever Dahua mode is exited and 0 streams are open! Automatically re-initializes on demand later.
+pub fn suspend_dahua_sdk_if_idle() {
+    if ACTIVE_REAL_STREAMS.load(Ordering::Relaxed) > 0 {
+        return;
+    }
+    let is_active = sdk_active_lock().lock().map(|g| *g).unwrap_or(false);
+    if !is_active {
+        return;
+    }
+    stop_all_dahua_audio();
+    logout_all_pooled_sessions();
+    if let Ok(mut active) = sdk_active_lock().lock() {
+        if *active && ACTIVE_REAL_STREAMS.load(Ordering::Relaxed) == 0 {
+            if let Ok(fns) = dahua_fns() {
+                if let Some(clean_fn) = fns.client_cleanup {
+                    unsafe {
+                        clean_fn();
+                    }
+                }
+            }
+            *active = false;
+        }
+    }
+}
+
+/// True when SmartPSS's native `dhnetsdk.dll` + `dhplay.dll` exist on disk (0 DLLs loaded / 0 threads spawned!).
 pub fn is_dahua_sdk_available() -> bool {
-    dahua_fns().is_ok()
+    Path::new(&format!("{}\\dhnetsdk.dll", SMARTPSS_DIR)).exists()
+        && Path::new(&format!("{}\\dhplay.dll", SMARTPSS_DIR)).exists()
 }
 
 type LoginPoolKey = (String, u16, String, String);
@@ -300,6 +345,9 @@ fn acquire_pooled_login(
 
 #[allow(dead_code)]
 pub fn invalidate_host_logins(host: &str, port: u16) {
+    if !sdk_active_lock().lock().map(|g| *g).unwrap_or(false) {
+        return;
+    }
     let Ok(fns) = dahua_fns() else {
         return;
     };
@@ -327,6 +375,12 @@ pub fn invalidate_host_logins(host: &str, port: u16) {
 
 /// Logs out all pooled Dahua sessions on clean application shutdown or overnight monitor sleep.
 pub fn logout_all_pooled_sessions() {
+    if !sdk_active_lock().lock().map(|g| *g).unwrap_or(false) {
+        if let Ok(mut map) = login_pool().lock() {
+            map.clear();
+        }
+        return;
+    }
     let Ok(fns) = dahua_fns() else {
         return;
     };
@@ -347,12 +401,95 @@ pub fn logout_all_pooled_sessions() {
     }
 }
 
-pub type FrameSink = Arc<dyn Fn(Vec<u8>) + Send + Sync>;
+pub type FrameSink = Arc<dyn Fn(Vec<u8>) -> Option<Vec<u8>> + Send + Sync>;
 
-struct RawI420Cache {
-    width: usize,
-    height: usize,
-    data: Vec<u8>,
+/// Zero-CPU compressed DHAV GOP ring buffer for background preloaded cameras (`standby == true`).
+/// Keeps ONLY the `0xF1` stream header + packets starting from the most recent `0xFD` Keyframe (IDR),
+/// avoiding 100% of software H.264/HEVC CPU decoding while in standby, and flushing into `dhplay`
+/// in `< 2 ms` the instant the user presses `Ctrl+Alt+Arrow`!
+struct StandbyDhavGop {
+    stream_hdr: Vec<u8>,
+    gop_bytes: Vec<u8>,
+    tail_scan: [u8; 4],
+    tail_len: usize,
+    last_touch: Instant,
+}
+
+impl StandbyDhavGop {
+    fn new() -> Self {
+        Self {
+            stream_hdr: Vec::with_capacity(128),
+            gop_bytes: Vec::with_capacity(393_216),
+            tail_scan: [0u8; 4],
+            tail_len: 0,
+            last_touch: Instant::now() - Duration::from_secs(5),
+        }
+    }
+
+    fn ingest(&mut self, chunk: &[u8]) -> bool {
+        // Look for 'D','H','A','V' followed by 0xF1 (stream header) or 0xFD (Video Keyframe IDR)
+        let mut reset_at: Option<usize> = None;
+        if chunk.len() >= 5 {
+            for i in 0..=(chunk.len() - 5) {
+                if chunk[i] == b'D'
+                    && chunk[i + 1] == b'H'
+                    && chunk[i + 2] == b'A'
+                    && chunk[i + 3] == b'V'
+                {
+                    let ptype = chunk[i + 4];
+                    if ptype == 0xF1 && self.stream_hdr.is_empty() {
+                        let end = (i + 64).min(chunk.len());
+                        self.stream_hdr.extend_from_slice(&chunk[i..end]);
+                    } else if ptype == 0xFD {
+                        reset_at = Some(i);
+                    }
+                }
+            }
+        }
+        // Also check boundary across previous chunk tail
+        if reset_at.is_none() && self.tail_len > 0 && !chunk.is_empty() {
+            let mut cross = [0u8; 8];
+            cross[..self.tail_len].copy_from_slice(&self.tail_scan[..self.tail_len]);
+            let take_new = chunk.len().min(8 - self.tail_len);
+            cross[self.tail_len..self.tail_len + take_new].copy_from_slice(&chunk[..take_new]);
+            let tot = self.tail_len + take_new;
+            if tot >= 5 {
+                for j in 0..=(tot - 5) {
+                    if &cross[j..j + 4] == b"DHAV" && cross[j + 4] == 0xFD {
+                        // Start fresh from current chunk (keep tiny tail prefix)
+                        let keep_prev = self.tail_len.saturating_sub(j);
+                        let tail_start = self.gop_bytes.len().saturating_sub(keep_prev);
+                        let prefix = self.gop_bytes[tail_start..].to_vec();
+                        self.gop_bytes.clear();
+                        self.gop_bytes.extend_from_slice(&prefix);
+                        break;
+                    }
+                }
+            }
+        }
+
+        if let Some(idx) = reset_at {
+            self.gop_bytes.clear();
+            self.gop_bytes.extend_from_slice(&chunk[idx..]);
+        } else if self.gop_bytes.len() + chunk.len() <= 786_432 {
+            self.gop_bytes.extend_from_slice(chunk);
+        } else {
+            // Safety cap (768 KB) in case a camera uses ultra-long GOP intervals
+            self.gop_bytes.clear();
+            self.gop_bytes.extend_from_slice(chunk);
+        }
+
+        let new_tail = chunk.len().min(4);
+        self.tail_scan[..new_tail].copy_from_slice(&chunk[chunk.len() - new_tail..]);
+        self.tail_len = new_tail;
+
+        if self.last_touch.elapsed() >= Duration::from_millis(800) {
+            self.last_touch = Instant::now();
+            true
+        } else {
+            false
+        }
+    }
 }
 
 struct CallbackCtx {
@@ -367,9 +504,10 @@ struct CallbackCtx {
     hide_left_hole: bool,
     aspect_mode: AspectMode,
     active_interval: Duration,
-    standby_interval: Duration,
     last_emit: Mutex<Instant>,
-    latest_i420: Arc<Mutex<Option<RawI420Cache>>>,
+    standby_gop: Arc<Mutex<StandbyDhavGop>>,
+    recycled_rgba: Mutex<Option<Vec<u8>>>,
+    touch_alive: Arc<dyn Fn() + Send + Sync>,
     sink: FrameSink,
 }
 
@@ -453,12 +591,13 @@ impl DahuaSdkSession {
         abort_flag: &AtomicBool,
         want_audio_now: bool,
         sink: FrameSink,
+        touch_alive: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<(Self, Arc<dyn Fn() + Send + Sync>), String> {
         let _open_guard = realplay_open_lock().lock().map_err(|_| "Lock open Dahua")?;
         if abort_flag.load(Ordering::Relaxed) {
             return Err("Apertura Dahua cancelada".to_string());
         }
-        let fns = dahua_fns()?;
+        let fns = ensure_dahua_sdk_initialized()?;
 
         let (mut login_id, login_slot) = acquire_pooled_login(fns, host, port, user, password)?;
 
@@ -479,12 +618,9 @@ impl DahuaSdkSession {
 
         let fps_clamped = target_fps.clamp(5, 30);
         let active_interval = Duration::from_secs_f64(0.88 / (fps_clamped as f64));
-        // While preloaded in background standby: decode every H.264/HEVC P-frame in dhplay,
-        // cache raw I420 with 0 heap allocations, and refresh RGBA health frame at ~2.2 FPS!
-        let standby_interval = Duration::from_millis(450);
 
         let first_notify = Arc::new((Mutex::new(false), Condvar::new()));
-        let latest_i420: Arc<Mutex<Option<RawI420Cache>>> = Arc::new(Mutex::new(None));
+        let standby_gop = Arc::new(Mutex::new(StandbyDhavGop::new()));
 
         let mut ctx = Box::new(CallbackCtx {
             stopped: AtomicBool::new(false),
@@ -498,9 +634,10 @@ impl DahuaSdkSession {
             hide_left_hole,
             aspect_mode,
             active_interval,
-            standby_interval,
             last_emit: Mutex::new(Instant::now() - Duration::from_secs(2)),
-            latest_i420: Arc::clone(&latest_i420),
+            standby_gop: Arc::clone(&standby_gop),
+            recycled_rgba: Mutex::new(None),
+            touch_alive,
             sink: Arc::clone(&sink),
         });
 
@@ -619,25 +756,29 @@ impl DahuaSdkSession {
         }
 
         // Instant wake closure: when a preloaded camera is promoted from standby to active,
-        // converts the newest <33ms I420 frame in RAM to RGBA immediately (< 0.8 ms)!
-        let i420_wake = Arc::clone(&latest_i420);
-        let sink_wake = sink;
+        // flushes its zero-CPU compressed GOP ring buffer (from latest 0xFD Keyframe) into dhplay
+        // in < 2 ms so the live video frame renders immediately without burning background CPU!
+        let gop_wake = Arc::clone(&standby_gop);
+        let input_fn = fns.play_input_data;
+        let port_wake = play_port;
         let wake_fn: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
-            let cached = i420_wake
-                .lock()
-                .ok()
-                .and_then(|g| g.as_ref().map(|c| (c.width, c.height, c.data.clone())));
-            if let Some((sw, sh, raw)) = cached {
-                let rgba = i420_to_scaled_rgba(
-                    &raw,
-                    sw,
-                    sh,
-                    dst_w as usize,
-                    dst_h as usize,
-                    hide_left_hole,
-                    aspect_mode,
-                );
-                (sink_wake)(rgba);
+            let burst = gop_wake.lock().ok().and_then(|mut g| {
+                if g.gop_bytes.is_empty() {
+                    None
+                } else {
+                    let mut out = Vec::with_capacity(g.stream_hdr.len() + g.gop_bytes.len());
+                    out.extend_from_slice(&g.stream_hdr);
+                    out.extend_from_slice(&g.gop_bytes);
+                    g.gop_bytes.clear();
+                    Some(out)
+                }
+            });
+            if let Some(bytes) = burst {
+                for chunk in bytes.chunks(32_768) {
+                    unsafe {
+                        let _ = input_fn(port_wake, chunk.as_ptr(), chunk.len() as u32);
+                    }
+                }
             }
         });
 
@@ -702,6 +843,20 @@ unsafe extern "system" fn on_real_data(
     if ctx.stopped.load(Ordering::Relaxed) {
         return;
     }
+    // Zero-Decode Standby Preload: once frame #1 confirmed the stream works, standby cameras
+    // store ONLY the compressed DHAV GOP ring buffer in RAM (0.0% CPU software decoding!).
+    if ctx.standby.load(Ordering::Relaxed) && ctx.got_first_frame.load(Ordering::Relaxed) {
+        let slice = std::slice::from_raw_parts(buffer, buf_size as usize);
+        let should_touch = ctx
+            .standby_gop
+            .try_lock()
+            .map(|mut g| g.ingest(slice))
+            .unwrap_or(false);
+        if should_touch {
+            (ctx.touch_alive)();
+        }
+        return;
+    }
     let _ = (ctx.play_input_data)(ctx.play_port, buffer, buf_size);
 }
 
@@ -720,6 +875,9 @@ unsafe extern "system" fn on_dec_frame(
     if ctx.stopped.load(Ordering::Relaxed) {
         return;
     }
+    if ctx.standby.load(Ordering::Relaxed) && ctx.got_first_frame.load(Ordering::Relaxed) {
+        return;
+    }
 
     let fi = &*frame_info;
     // nType == 3 is Dahua's planar 4:2:0 I420 (Y plane, then Cb/U plane, then Cr/V plane)
@@ -733,37 +891,8 @@ unsafe extern "system" fn on_dec_frame(
         return;
     }
 
-    let src = std::slice::from_raw_parts(buf, expected);
-    let is_standby = ctx.standby.load(Ordering::Relaxed);
-
-    if is_standby {
-        if let Ok(mut cache_guard) = ctx.latest_i420.try_lock() {
-            match cache_guard.as_mut() {
-                Some(existing) if existing.data.capacity() >= expected => {
-                    existing.width = src_w;
-                    existing.height = src_h;
-                    existing.data.clear();
-                    existing.data.extend_from_slice(src);
-                }
-                _ => {
-                    *cache_guard = Some(RawI420Cache {
-                        width: src_w,
-                        height: src_h,
-                        data: src.to_vec(),
-                    });
-                }
-            }
-        }
-    }
-
-    let min_gap = if is_standby {
-        ctx.standby_interval
-    } else {
-        ctx.active_interval
-    };
-
     if let Ok(mut last) = ctx.last_emit.try_lock() {
-        if ctx.got_first_frame.load(Ordering::Relaxed) && last.elapsed() < min_gap {
+        if ctx.got_first_frame.load(Ordering::Relaxed) && last.elapsed() < ctx.active_interval {
             return;
         }
         *last = Instant::now();
@@ -771,7 +900,15 @@ unsafe extern "system" fn on_dec_frame(
         return;
     }
 
-    let rgba = i420_to_scaled_rgba(
+    let src = std::slice::from_raw_parts(buf, expected);
+    let mut reuse_buf = ctx
+        .recycled_rgba
+        .try_lock()
+        .ok()
+        .and_then(|mut g| g.take())
+        .unwrap_or_default();
+
+    i420_to_scaled_rgba_into(
         src,
         src_w,
         src_h,
@@ -779,8 +916,13 @@ unsafe extern "system" fn on_dec_frame(
         ctx.dst_h as usize,
         ctx.hide_left_hole,
         ctx.aspect_mode,
+        &mut reuse_buf,
     );
-    (ctx.sink)(rgba);
+    if let Some(returned) = (ctx.sink)(reuse_buf) {
+        if let Ok(mut g) = ctx.recycled_rgba.try_lock() {
+            *g = Some(returned);
+        }
+    }
 
     if !ctx.got_first_frame.swap(true, Ordering::SeqCst) {
         let (lk, cv) = &*ctx.first_notify;
@@ -791,9 +933,10 @@ unsafe extern "system" fn on_dec_frame(
     }
 }
 
-/// Converts Dahua I420 planar 4:2:0 (`Y`, `U/Cb`, `V/Cr`) into `dst_w x dst_h` RGBA
-/// supporting `Fit` (full height + proportional width + pure `#000000` black bars), `Fill` (crop), and `Stretch`.
-fn i420_to_scaled_rgba(
+/// Converts Dahua I420 planar 4:2:0 (`Y`, `U/Cb`, `V/Cr`) into a recycled `dst_w x dst_h` RGBA buffer
+/// (0 heap allocations per frame!) supporting `Fit`, `Fill`, and `Stretch`.
+#[allow(clippy::too_many_arguments)]
+fn i420_to_scaled_rgba_into(
     src: &[u8],
     src_w: usize,
     src_h: usize,
@@ -801,10 +944,17 @@ fn i420_to_scaled_rgba(
     dst_h: usize,
     hide_left_hole: bool,
     aspect_mode: AspectMode,
-) -> Vec<u8> {
-    let mut out = vec![0u8; dst_w * dst_h * 4];
+    out: &mut Vec<u8>,
+) {
+    let total_bytes = dst_w * dst_h * 4;
     if dst_w == 0 || dst_h == 0 {
-        return out;
+        out.clear();
+        return;
+    }
+    if out.len() != total_bytes {
+        out.resize(total_bytes, 0);
+    } else {
+        out.fill(0);
     }
 
     // Initialize entire background to pure AMOLED black (#000000, alpha=255) for pillarbox/letterbox bars
@@ -896,6 +1046,4 @@ fn i420_to_scaled_rgba(
             out[idx + 3] = 255;
         }
     }
-
-    out
 }
