@@ -1,4 +1,9 @@
-use crate::direct_hw::{query_kernel_etw_fps, NvidiaDirectReader, PawnIoDirectReader};
+#![allow(dead_code)]
+use crate::direct_hw::{
+    clean_cpu_display_name, clean_gpu_display_name, query_kernel_etw_fps,
+    query_physical_disk_volume_letters, query_smbios_ram_spec, query_windows_cpu_live_mhz,
+    AmdAdlDirectReader, DxgiUniversalGpuReader, NvidiaDirectReader, PawnIoDirectReader,
+};
 use crate::win32::*;
 use std::collections::HashMap;
 use std::ffi::c_void;
@@ -48,6 +53,7 @@ pub struct TelemetrySnapshot {
     pub sensor_count: usize,
 
     // 1. CPU
+    pub cpu_vendor: String,
     pub cpu_name: String,
     pub cpu_temp_c: Option<f64>,
     pub cpu_usage_pct: Option<f64>,
@@ -57,6 +63,7 @@ pub struct TelemetrySnapshot {
     pub cpu_throttling: bool,
 
     // 2. GPU
+    pub gpu_vendor: String,
     pub gpu_name: String,
     pub gpu_temp_c: Option<f64>,
     pub gpu_mem_temp_c: Option<f64>,
@@ -65,6 +72,7 @@ pub struct TelemetrySnapshot {
     pub gpu_clock_mhz: Option<f64>,
     pub gpu_power_w: Option<f64>,
     pub gpu_vram_mb: Option<f64>,
+    pub gpu_vram_total_mb: Option<f64>,
     pub gpu_throttling: bool,
 
     // 3. Real-Time Network (Bytes/sec)
@@ -72,6 +80,7 @@ pub struct TelemetrySnapshot {
     pub net_out_bps: f64,
 
     // 4. RAM
+    pub ram_spec: String,
     pub ram_usage_pct: Option<f64>,
     pub ram_used_gb: Option<f64>,
     pub ram_total_gb: Option<f64>,
@@ -82,13 +91,15 @@ pub struct TelemetrySnapshot {
     pub disk_read_bps: f64,
     pub disk_write_bps: f64,
 
-    // 6. Main Screen FPS / Refresh Rate + 10-Second Rolling 1% Low & Frametime (ms)
+    // 6. Main Screen FPS / Refresh Rate + Resolution + 10-Second Rolling 1% Low & Frametime (ms)
     pub fps_3d: Option<f64>,
     pub fps_1pct_low: Option<f64>,
     pub frametime_ms: Option<f64>,
     pub fps_1pct_is_dwm: bool,
     pub fps_3d_app: Option<String>,
     pub main_display_hz: Option<u32>,
+    pub main_display_res: Option<(u32, u32)>,
+    pub main_display_tag: String,
 
     // 7. Fan Power Percentages (%) & RPMs
     pub cpu_fan_pct: Option<f64>,
@@ -138,7 +149,9 @@ pub struct HwInfoReader {
     prev_idle: u64,
     prev_kernel: u64,
     prev_user: u64,
+    cpu_vendor: String,
     cpu_brand: String,
+    ram_spec: String,
 
     // Network rate state (per unique 6-byte physical MAC -> (last_in_u32, last_out_u32))
     prev_net_macs: HashMap<[u8; 6], (u32, u32)>,
@@ -151,6 +164,7 @@ pub struct HwInfoReader {
     prev_disk_write_bytes: Option<u64>,
     prev_per_drive_io: HashMap<u8, (u64, u64)>,
     per_drive_rates: HashMap<u8, (f64, f64)>,
+    drive_letters: HashMap<u8, String>,
     drive_models: HashMap<u8, (String, bool, bool)>,
     drive_temp_map: HashMap<u8, (Option<i16>, i16, i16)>,
     prev_disk_instant: Option<Instant>,
@@ -159,13 +173,15 @@ pub struct HwInfoReader {
     cached_drive_temps: Vec<DriveTempReading>,
     last_drive_temp_poll: Instant,
 
-    // Cached primary display Hz + 10-second RTSS OpenGL fallback history
-    cached_display_hz: Option<u32>,
+    // Cached primary display Hz + Resolution + 10-second RTSS OpenGL fallback history
+    cached_display_info: (Option<u32>, Option<(u32, u32)>, String),
     last_hz_poll: Instant,
     rtss_fps_history_10s: std::collections::VecDeque<(Instant, String, f64)>,
 
-    // Direct Silicon & Kernel Readers (24/7 independent of HWiNFO64 / Afterburner / RTSS)
+    // Direct Silicon & Kernel Readers (Universal DXGI + NVIDIA NVML/NvAPI + AMD ADL + PawnIO + Kernel ETW)
+    dxgi_gpu: DxgiUniversalGpuReader,
     nvidia_direct: NvidiaDirectReader,
+    amd_direct: AmdAdlDirectReader,
     pawnio_direct: PawnIoDirectReader,
 }
 
@@ -174,11 +190,14 @@ impl HwInfoReader {
         let now = Instant::now();
         // Prime kernel ETW DXGI/D3D9 background FPS collector immediately
         let _ = query_kernel_etw_fps();
+        let (cpu_vendor, cpu_brand) = read_cpu_brand_and_vendor();
         let mut r = Self {
             prev_idle: 0,
             prev_kernel: 0,
             prev_user: 0,
-            cpu_brand: read_cpu_brand(),
+            cpu_vendor,
+            cpu_brand,
+            ram_spec: query_smbios_ram_spec(),
             prev_net_macs: HashMap::new(),
             prev_net_instant: None,
             last_net_in_bps: 0.0,
@@ -187,6 +206,7 @@ impl HwInfoReader {
             prev_disk_write_bytes: None,
             prev_per_drive_io: HashMap::new(),
             per_drive_rates: HashMap::new(),
+            drive_letters: query_physical_disk_volume_letters(),
             drive_models: HashMap::new(),
             drive_temp_map: HashMap::new(),
             prev_disk_instant: None,
@@ -194,10 +214,12 @@ impl HwInfoReader {
             last_disk_write_bps: 0.0,
             cached_drive_temps: Vec::new(),
             last_drive_temp_poll: now - Duration::from_secs(10),
-            cached_display_hz: query_primary_display_hz(),
+            cached_display_info: query_primary_display_info(),
             last_hz_poll: now,
             rtss_fps_history_10s: std::collections::VecDeque::with_capacity(64),
+            dxgi_gpu: DxgiUniversalGpuReader::new(),
             nvidia_direct: NvidiaDirectReader::new(),
+            amd_direct: AmdAdlDirectReader::new(),
             pawnio_direct: PawnIoDirectReader::new(),
         };
         let _ = r.sample_windows_cpu();
@@ -207,16 +229,36 @@ impl HwInfoReader {
     }
 
     pub fn read(&mut self, collect_raw: bool) -> TelemetrySnapshot {
+        let init_gpu_name = if !self.dxgi_gpu.gpu_name.is_empty() {
+            self.dxgi_gpu.gpu_name.clone()
+        } else {
+            "GPU".to_string()
+        };
+        let init_gpu_vendor = if !self.dxgi_gpu.vendor.is_empty() {
+            self.dxgi_gpu.vendor.clone()
+        } else {
+            "GPU".to_string()
+        };
         let mut snap = TelemetrySnapshot {
+            cpu_vendor: self.cpu_vendor.clone(),
             cpu_name: self.cpu_brand.clone(),
-            gpu_name: "GPU".to_string(),
+            gpu_vendor: init_gpu_vendor,
+            gpu_name: init_gpu_name,
+            gpu_vram_total_mb: self.dxgi_gpu.vram_total_mb,
+            ram_spec: self.ram_spec.clone(),
             status_code: "OK".to_string(),
             status_detail: "SISTEMA NOMINAL".to_string(),
             ..Default::default()
         };
 
-        // 1. OS baseline CPU, RAM, Network IN/OUT, Disk R/W & Temperatures, and Display Hz
+        // 1. OS baseline CPU, live CPU MHz, RAM, Network IN/OUT, Disk R/W & Temperatures, and Display Hz/Resolution
         self.populate_os_cpu_and_ram(&mut snap);
+        if let Some(win_mhz) = query_windows_cpu_live_mhz() {
+            snap.cpu_clock_mhz = Some(win_mhz);
+        }
+        if let Some(dxgi_vram_used) = self.dxgi_gpu.query_vram_used_mb() {
+            snap.gpu_vram_mb = Some(dxgi_vram_used);
+        }
         self.sample_network_rates();
         snap.net_in_bps = self.last_net_in_bps;
         snap.net_out_bps = self.last_net_out_bps;
@@ -231,18 +273,21 @@ impl HwInfoReader {
         }
 
         if self.last_hz_poll.elapsed() >= Duration::from_secs(5) {
-            self.cached_display_hz = query_primary_display_hz();
+            self.cached_display_info = query_primary_display_info();
             self.last_hz_poll = Instant::now();
         }
-        snap.main_display_hz = self.cached_display_hz;
+        snap.main_display_hz = self.cached_display_info.0;
+        snap.main_display_res = self.cached_display_info.1;
+        snap.main_display_tag = self.cached_display_info.2.clone();
 
-        // 2. Direct Hardware & Kernel Layer (nvml.dll + nvapi64.dll + PawnIO IntelMSR/NCT6798D + Kernel ETW FPS)
-        let mut direct_ok = false;
+        // 2. Direct Hardware & Kernel Layer (NVIDIA NVML/NvAPI + AMD ADL + PawnIO + Kernel ETW FPS)
+        let mut direct_ok = !self.dxgi_gpu.gpu_name.is_empty();
         if let Some(nv) = self.nvidia_direct.sample() {
             direct_ok = true;
             if !nv.name.is_empty() {
-                snap.gpu_name = nv.name;
+                snap.gpu_name = clean_gpu_display_name(&nv.name);
             }
+            snap.gpu_vendor = "NVIDIA".to_string();
             snap.gpu_temp_c = nv.core_temp_c;
             snap.gpu_mem_temp_c = nv.mem_temp_c;
             snap.gpu_hotspot_c = nv.hotspot_temp_c;
@@ -250,9 +295,29 @@ impl HwInfoReader {
             snap.gpu_usage_pct = nv.usage_pct;
             snap.gpu_fan_pct = nv.fan_pct;
             snap.gpu_clock_mhz = nv.clock_mhz;
-            snap.gpu_vram_mb = nv.vram_used_mb;
+            if let Some(vu) = nv.vram_used_mb {
+                snap.gpu_vram_mb = Some(vu);
+            }
+            if let Some(vt) = nv.vram_total_mb {
+                snap.gpu_vram_total_mb = Some(vt);
+            }
             if nv.thermal_throttling {
                 snap.gpu_throttling = true;
+            }
+        } else if let Some(amd) = self.amd_direct.sample() {
+            direct_ok = true;
+            snap.gpu_vendor = "AMD".to_string();
+            if amd.core_temp_c.is_some() {
+                snap.gpu_temp_c = amd.core_temp_c;
+            }
+            if amd.usage_pct.is_some() {
+                snap.gpu_usage_pct = amd.usage_pct;
+            }
+            if amd.clock_mhz.is_some() {
+                snap.gpu_clock_mhz = amd.clock_mhz;
+            }
+            if amd.fan_pct.is_some() {
+                snap.gpu_fan_pct = amd.fan_pct;
             }
         }
 
@@ -511,7 +576,7 @@ impl HwInfoReader {
         let mut present_drives: Vec<u8> = Vec::new();
 
         unsafe {
-            for drv in 0..8u8 {
+            for drv in 0..16u8 {
                 let path = to_wide(&format!("\\\\.\\PhysicalDrive{}", drv));
                 let h = CreateFileW(
                     path.as_ptr(),
@@ -527,8 +592,29 @@ impl HwInfoReader {
                 }
                 present_drives.push(drv);
 
-                // Cache drive hardware model & bus type once in RAM (0 disk touches thereafter)
+                // Cache drive hardware model, bus type, capacity, and mounted drive letters once in RAM (0 disk touches thereafter)
                 if !self.drive_models.contains_key(&drv) {
+                    const IOCTL_DISK_GET_LENGTH_INFO: u32 = 0x0007_405C;
+                    let mut len_buf = [0u8; 8];
+                    let mut lret: u32 = 0;
+                    let cap_tag = if DeviceIoControl(
+                        h,
+                        IOCTL_DISK_GET_LENGTH_INFO,
+                        null(),
+                        0,
+                        len_buf.as_mut_ptr() as *mut c_void,
+                        8,
+                        &mut lret,
+                        null_mut(),
+                    ) != 0
+                        && lret >= 8
+                    {
+                        let bytes = u64::from_le_bytes(len_buf);
+                        format_drive_capacity_short(bytes)
+                    } else {
+                        String::new()
+                    };
+
                     let q_dev: [u32; 4] = [0, 0, 0, 0]; // StorageDeviceProperty = 0
                     let mut dbuf = [0u8; 512];
                     let mut dret: u32 = 0;
@@ -545,26 +631,48 @@ impl HwInfoReader {
                         && dret >= 32
                     {
                         let slice = &dbuf[..dret as usize];
+                        let vid_off = read_u32(slice, 12) as usize;
                         let pid_off = read_u32(slice, 16) as usize;
-                        let bus_type = slice[28]; // 0x11 = NVMe, 0x0B = SATA, 0x07 = USB
+                        let bus_type = slice[28]; // 0x11 = NVMe, 0x0B = SATA, 0x07 = USB, 0x08 = RAID
+                        let raw_vid = if vid_off > 0 && vid_off < slice.len() {
+                            decode_cstr_cp1252(&slice[vid_off..])
+                        } else {
+                            String::new()
+                        };
                         let raw_prod = if pid_off > 0 && pid_off < slice.len() {
                             decode_cstr_cp1252(&slice[pid_off..])
                         } else {
                             format!("DISCO {}", drv)
                         };
-                        let up_p = raw_prod.to_ascii_uppercase();
-                        let is_nvme = bus_type == 0x11 || up_p.contains("NVME") || up_p.contains("980 PRO") || up_p.contains("990 PRO");
+                        let combined = combine_vendor_and_product(&raw_vid, &raw_prod);
+                        let up_p = combined.to_ascii_uppercase();
+                        let is_nvme = bus_type == 0x11
+                            || up_p.contains("NVME")
+                            || up_p.contains("980 ")
+                            || up_p.contains("990 ")
+                            || up_p.contains("SN850")
+                            || up_p.contains("SN770")
+                            || up_p.contains("SKC3000")
+                            || up_p.contains("KC3000");
                         let is_ssd = is_nvme
                             || up_p.contains("SSD")
                             || up_p.contains("KINGSTON")
                             || up_p.contains("CRUCIAL")
+                            || up_p.contains("SAMSUNG")
+                            || up_p.contains("WD_BLACK")
                             || up_p.contains("WD BLACK")
+                            || up_p.contains("SANDISK")
+                            || up_p.contains("LEXAR")
+                            || up_p.contains("ADATA")
+                            || up_p.contains("CORSAIR")
                             || up_p.contains("SHFS");
-                        let short_model = shorten_drive_model(&raw_prod, drv);
+                        let letter_opt = self.drive_letters.get(&drv).map(|s| s.as_str());
+                        let short_model = format_drive_display_label(&combined, drv, letter_opt, &cap_tag);
                         self.drive_models.insert(drv, (short_model, is_nvme, is_ssd));
                     } else {
-                        self.drive_models
-                            .insert(drv, (format!("DISCO {}", drv), false, false));
+                        let letter_opt = self.drive_letters.get(&drv).map(|s| s.as_str());
+                        let fallback = format_drive_display_label(&format!("DISCO {}", drv), drv, letter_opt, &cap_tag);
+                        self.drive_models.insert(drv, (fallback, false, false));
                     }
                 }
 
@@ -1024,13 +1132,22 @@ fn apply_fancontrol_sensor(
     let orig_up = origin.to_ascii_uppercase();
     let name_up = name.to_ascii_uppercase();
 
-    // Update friendly CPU / GPU device names
+    // Update friendly CPU / GPU device names & vendors
     if ident.contains("cpu/") && !origin.is_empty() {
-        snap.cpu_name = clean_brand(origin);
+        let (vend, cname) = clean_cpu_display_name(origin);
+        snap.cpu_vendor = vend;
+        snap.cpu_name = cname;
     } else if (orig_up.contains("GEFORCE") || orig_up.contains("RADEON") || orig_up.contains("ARC"))
         && snap.gpu_name == "GPU"
     {
-        snap.gpu_name = clean_brand(origin);
+        snap.gpu_name = clean_gpu_display_name(origin);
+        if orig_up.contains("GEFORCE") || orig_up.contains("NVIDIA") {
+            snap.gpu_vendor = "NVIDIA".to_string();
+        } else if orig_up.contains("RADEON") || orig_up.contains("AMD") {
+            snap.gpu_vendor = "AMD".to_string();
+        } else if orig_up.contains("ARC") || orig_up.contains("INTEL") {
+            snap.gpu_vendor = "INTEL".to_string();
+        }
     }
 
     match stype {
@@ -1357,18 +1474,41 @@ pub fn is_non_game_desktop_process(file_upper: &str) -> bool {
     EXCLUDED.iter().any(|pat| file_upper.contains(pat))
 }
 
-fn query_primary_display_hz() -> Option<u32> {
+fn query_primary_display_info() -> (Option<u32>, Option<(u32, u32)>, String) {
     unsafe {
         let mut devmode = [0u8; 256];
         // dmSize = 220 at byte offset 68 in DEVMODEW
         devmode[68..70].copy_from_slice(&220u16.to_le_bytes());
         if EnumDisplaySettingsW(null(), ENUM_CURRENT_SETTINGS, devmode.as_mut_ptr()) != 0 {
-            let hz = read_u32(&devmode, 184);
-            if (24..=1000).contains(&hz) {
-                return Some(hz);
-            }
+            let w = read_u32(&devmode, 172);
+            let h = read_u32(&devmode, 176);
+            let raw_hz = read_u32(&devmode, 184);
+            let hz = if (24..=1000).contains(&raw_hz) { Some(raw_hz) } else { None };
+            let res = if w >= 320 && h >= 200 { Some((w, h)) } else { None };
+            let tag = match res {
+                Some((rw, rh)) => {
+                    let tier = if rw >= 3800 && rh >= 2000 {
+                        "4K UHD"
+                    } else if rw >= 3400 && rh >= 1400 {
+                        "UWQHD"
+                    } else if rw >= 2500 && rh >= 1400 {
+                        "QHD 2K"
+                    } else if rw >= 2500 && rh >= 1000 {
+                        "UWFHD"
+                    } else if rw == 1920 && rh == 1200 {
+                        "WUXGA"
+                    } else if rw >= 1900 && rh >= 1050 {
+                        "FHD"
+                    } else {
+                        "MONITOR"
+                    };
+                    format!("{} · {}x{}", tier, rw, rh)
+                }
+                None => "MONITOR".to_string(),
+            };
+            return (hz, res, tag);
         }
-        None
+        (None, None, "MONITOR".to_string())
     }
 }
 
@@ -1559,12 +1699,22 @@ fn update_device_names_from_sensor(snap: &mut TelemetrySnapshot, sensor_header: 
     if up.starts_with("CPU [") {
         let parts: Vec<&str> = sensor_header.split(':').map(|s| s.trim()).collect();
         if parts.len() >= 2 && !parts[1].is_empty() {
-            snap.cpu_name = clean_brand(parts[1]);
+            let (vend, cname) = clean_cpu_display_name(parts[1]);
+            snap.cpu_vendor = vend;
+            snap.cpu_name = cname;
         }
     } else if up.starts_with("GPU [") && snap.gpu_name == "GPU" {
         let parts: Vec<&str> = sensor_header.split(':').map(|s| s.trim()).collect();
         if parts.len() >= 2 && !parts[1].is_empty() {
-            snap.gpu_name = clean_brand(parts[1]);
+            snap.gpu_name = clean_gpu_display_name(parts[1]);
+            let p_up = parts[1].to_ascii_uppercase();
+            if p_up.contains("NVIDIA") || p_up.contains("GEFORCE") || p_up.contains("RTX") || p_up.contains("GTX") {
+                snap.gpu_vendor = "NVIDIA".to_string();
+            } else if p_up.contains("AMD") || p_up.contains("RADEON") {
+                snap.gpu_vendor = "AMD".to_string();
+            } else if p_up.contains("INTEL") || p_up.contains("ARC") || p_up.contains("IRIS") {
+                snap.gpu_vendor = "INTEL".to_string();
+            }
         }
     }
 }
@@ -1920,45 +2070,100 @@ fn try_read_mahm_fallback(snap: &mut TelemetrySnapshot) -> bool {
     }
 }
 
-fn read_cpu_brand() -> String {
+fn read_cpu_brand_and_vendor() -> (String, String) {
     unsafe {
         let subkey = to_wide("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0");
         let mut h_key: HKEY = null_mut();
         if RegOpenKeyExW(HKEY_LOCAL_MACHINE, subkey.as_ptr(), 0, KEY_READ, &mut h_key) != 0
             || h_key.is_null()
         {
-            return "CPU".to_string();
+            return ("CPU".to_string(), "CPU".to_string());
         }
         let val = reg_query_string(h_key, "ProcessorNameString").unwrap_or_else(|| "CPU".to_string());
         let _ = RegCloseKey(h_key);
-        clean_brand(&val)
+        clean_cpu_display_name(&val)
     }
 }
 
 fn clean_brand(s: &str) -> String {
-    s.replace("Intel(R) Core(TM) ", "")
-        .replace("Intel Core ", "")
-        .replace("AMD ", "")
-        .replace("NVIDIA ", "")
-        .replace("Processor", "")
-        .trim()
-        .to_string()
+    clean_gpu_display_name(s)
 }
 
-fn shorten_drive_model(raw: &str, idx: u8) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return format!("DISCO {}", idx);
+fn format_drive_capacity_short(bytes: u64) -> String {
+    if bytes == 0 {
+        return String::new();
     }
-    // Clean up long serial suffixes like "-1CT164" / "-2FR102" while keeping recognizable brand/capacity
-    let base = trimmed
-        .replace("Samsung SSD ", "SAMSUNG ")
-        .replace("KINGSTON ", "KINGSTON ");
-    let main_part = base.split('-').next().unwrap_or(&base).trim();
-    if main_part.len() > 22 {
-        main_part.chars().take(22).collect()
+    // Storage vendors label decimal TB/GB (1 TB = 1_000_000_000_000 B)
+    let gb_dec = (bytes as f64) / 1_000_000_000.0;
+    if gb_dec >= 960.0 {
+        let tb = gb_dec / 1000.0;
+        if (tb - tb.round()).abs() < 0.14 {
+            format!("{:.0}TB", tb.round())
+        } else {
+            format!("{:.1}TB", tb)
+        }
+    } else if gb_dec >= 16.0 {
+        format!("{:.0}GB", gb_dec.round())
     } else {
-        main_part.to_string()
+        String::new()
+    }
+}
+
+fn combine_vendor_and_product(vid: &str, pid: &str) -> String {
+    let v = vid
+        .trim()
+        .trim_matches(|c: char| c == '_' || c == '-')
+        .to_string();
+    let p = pid.trim();
+    let v_up = v.to_ascii_uppercase();
+    if v.is_empty()
+        || v_up == "ATA"
+        || v_up == "NVME"
+        || v_up == "GENERIC"
+        || v_up == "STANDARD"
+        || p.to_ascii_uppercase().starts_with(&v_up)
+    {
+        p.to_string()
+    } else {
+        format!("{} {}", v, p)
+    }
+}
+
+fn format_drive_display_label(
+    raw: &str,
+    idx: u8,
+    letter_opt: Option<&str>,
+    cap_tag: &str,
+) -> String {
+    let cleaned = raw
+        .replace("SCSI Disk Device", "")
+        .replace("ATA Device", "")
+        .replace("Samsung SSD ", "SAMSUNG ")
+        .replace('_', " ");
+    let mut base = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    // Only strip trailing "-XXXXXX" OEM revision suffix if the base before '-' is >= 8 chars
+    if let Some((left, right)) = base.rsplit_once('-') {
+        let r_trim = right.trim();
+        let looks_like_cap = r_trim.ends_with("GB") || r_trim.ends_with("TB") || r_trim.ends_with("G");
+        if left.trim().len() >= 8 && !looks_like_cap && r_trim.len() >= 4 {
+            base = left.trim().to_string();
+        }
+    }
+    if base.is_empty() {
+        base = format!("DISCO {}", idx);
+    }
+    let up = base.to_ascii_uppercase();
+    let has_cap_in_name = up.contains("TB") || up.contains("GB") || up.ends_with("0G") || up.ends_with("2G") || up.ends_with("6G");
+    let with_cap = if !cap_tag.is_empty() && !has_cap_in_name {
+        format!("{} {}", base, cap_tag)
+    } else {
+        base
+    };
+    let max_model_chars = if letter_opt.is_some() { 19 } else { 24 };
+    let short_m: String = with_cap.chars().take(max_model_chars).collect();
+    match letter_opt.filter(|s| !s.is_empty()) {
+        Some(let_s) => format!("[{}] {}", let_s, short_m.trim()),
+        None => short_m.trim().to_string(),
     }
 }
 

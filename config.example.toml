@@ -8,7 +8,17 @@
 #   "video_hud"  -> Local video file (.mp4/.mkv/.webm/.gif) loop + telemetry HUD overlay
 #   "video"      -> Fullscreen local video loop only
 #
-# Interchangeable HUD styles ('hud_style'): "hud4" (Tactical Open-Center Cockpit), "hud1", "hud2", "hud3", "hud5"
+# Interchangeable HUD styles ('hud_style') — All 6 HUDs display the full HUD 1 telemetry suite:
+#   "hud4" -> HUD 1: Central Visor (Principal open-center cockpit for live cameras, mosaics, loop video & GIFs)
+#   "hud1" -> HUD 2: Industrial Radial (Large gauges + smoked-glass translucency over background media)
+#   "hud2" -> HUD 3: Blueprint 3-Column (Architectural columns + smoked-glass translucency over media)
+#   "hud3" -> HUD 4: Cyber Matrix Neon (2x2 silicon/memory matrix + smoked-glass translucency over media)
+#   "hud5" -> HUD 5: Panoramic Deck (Top & bottom smoked-glass telemetry decks over full-bleed background)
+#   "hud6" -> HUD 6: Human Pro ★ (Ergonomic symmetrical CPU/GPU sightlines + top FPS horizon + smoked glass)
+# Global Hotkeys:
+#   Ctrl + Alt + Left / Right Arrow -> Switch cameras / rotate mosaic
+#   Ctrl + Alt + Up Arrow           -> Hide HUD & maximize background / 8-camera mosaic (100% undistorted aspect ratio)
+#   Ctrl + Alt + Down Arrow         -> Restore HUD & previous view state
 
 mode = "dashboard"
 hud_style = "hud4"

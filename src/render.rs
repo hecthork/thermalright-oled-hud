@@ -22,6 +22,7 @@ pub struct OledRenderer {
     pixmap: Pixmap,
     hud_cache: Pixmap,
     hud_cache_key: Option<(u64, u32, u32, HudStyle, bool, String)>,
+    scale: f32,
 }
 
 impl OledRenderer {
@@ -51,6 +52,7 @@ impl OledRenderer {
             pixmap,
             hud_cache,
             hud_cache_key: None,
+            scale: 1.0,
         })
     }
 
@@ -75,6 +77,7 @@ impl OledRenderer {
         if dst.len() != rgba.len() {
             return;
         }
+        self.scale = 1.0;
         dst.copy_from_slice(rgba);
 
         for (idx, (cx, cy, cw, ch, title, has_frame, is_audio)) in cells.iter().enumerate() {
@@ -296,33 +299,51 @@ impl OledRenderer {
         sy: f32,
     ) {
         if width < height {
-            self.render_portrait_universal(s, width as f32, height as f32, has_video_bg, badge_label, sx, sy);
+            let u = (width as f32 / 720.0).min(height as f32 / 1600.0).max(0.18);
+            self.scale = u;
+            let vw = width as f32 / u;
+            let vh = height as f32 / u;
+            self.render_portrait_universal(s, vw, vh, has_video_bg, badge_label, sx, sy);
+            self.scale = 1.0;
             return;
         }
 
+        // Vector resolution scaling: exact 1.0 pixel-perfect on 1600x720, and scales crisply as native
+        // vectors to any other screen (1920x462, 1280x480, 960x540, 800x480, 640x480, 320x320, 2560x1440)!
+        let u = (width as f32 / 1600.0).min(height as f32 / 720.0).max(0.18);
+        self.scale = u;
+        let vw = width as f32 / u;
+        let vh = height as f32 / u;
+        // Only draw physical punch-hole notch masking on 20:9 1600x720 punch-hole AMOLED panels;
+        // on non-punch panels treat hide_left_hole as false without drawing any left notch!
+        let has_physical_punch = width == 1600 && height == 720;
+        let eff_hide_hole = if has_physical_punch { hide_left_hole } else { false };
+
         match hud_style {
             HudStyle::Hud4Cockpit => {
-                self.render_hud4_cockpit(s, width as f32, height as f32, has_video_bg, hide_left_hole, badge_label, sx, sy);
+                self.render_hud4_cockpit(s, vw, vh, has_video_bg, eff_hide_hole, has_physical_punch, badge_label, sx, sy);
             }
             HudStyle::Hud1Orange => {
-                self.render_hud1_orange(s, width as f32, height as f32, has_video_bg, hide_left_hole, badge_label, sx, sy);
+                self.render_hud1_orange(s, vw, vh, has_video_bg, eff_hide_hole, has_physical_punch, badge_label, sx, sy);
             }
             HudStyle::Hud2Blueprint => {
-                self.render_hud2_blueprint(s, width as f32, height as f32, has_video_bg, hide_left_hole, badge_label, sx, sy);
+                self.render_hud2_blueprint(s, vw, vh, has_video_bg, eff_hide_hole, has_physical_punch, badge_label, sx, sy);
             }
             HudStyle::Hud3CyberMatrix => {
-                self.render_hud3_cyber_matrix(s, width as f32, height as f32, has_video_bg, hide_left_hole, badge_label, sx, sy);
+                self.render_hud3_cyber_matrix(s, vw, vh, has_video_bg, eff_hide_hole, has_physical_punch, badge_label, sx, sy);
             }
             HudStyle::Hud5MinimalBar => {
-                self.render_hud5_minimal_bar(s, width as f32, height as f32, hide_left_hole, badge_label);
+                self.render_hud5_minimal_bar(s, vw, vh, has_video_bg, eff_hide_hole, badge_label, sx, sy);
+            }
+            HudStyle::Hud6HumanPro => {
+                self.render_hud6_human_pro(s, vw, vh, has_video_bg, eff_hide_hole, has_physical_punch, badge_label, sx, sy);
             }
         }
+        self.scale = 1.0;
     }
 
     // =========================================================================
-    // HUD 4 (FEATURED): 100% EDGE-TO-EDGE TACTICAL COCKPIT WITH OPEN CENTER
-    // Includes discreet sculpted #000000 cove around the left punch-hole (y=360)
-    // and side-by-side multi-diode GPU temperatures (Core + VRAM + HotSpot)!
+    // HUD 1 PRINCIPAL (INTERNAL KEY "hud4"): 100% EDGE-TO-EDGE VISOR WITH OPEN CENTER
     // =========================================================================
     #[allow(clippy::too_many_arguments)]
     fn render_hud4_cockpit(
@@ -332,6 +353,7 @@ impl OledRenderer {
         h: f32,
         has_video_bg: bool,
         hide_left_hole: bool,
+        has_physical_punch: bool,
         badge_label: Option<&str>,
         sx: f32,
         sy: f32,
@@ -427,11 +449,16 @@ impl OledRenderer {
             1.2,
         );
 
-        // Left section of top trapezoid: RAM
+        // Left section of top trapezoid: RAM (with real SMBIOS DDR spec & total capacity!)
         let ram_used = s.ram_used_gb.unwrap_or(0.0);
-        let ram_tot = s.ram_total_gb.unwrap_or(32.0);
+        let ram_tot = s.ram_total_gb.unwrap_or(16.0);
         let ram_pct = s.ram_usage_pct.unwrap_or(0.0);
-        self.draw_text("MEMORIA RAM EN USO", tc_x + 28.0, top_y + 7.0, 11.5, true, [130, 205, 245]);
+        let ram_hdr = if !s.ram_spec.is_empty() && s.ram_spec != "RAM" {
+            format!("MEMORIA RAM // {}", s.ram_spec)
+        } else {
+            "MEMORIA RAM EN USO".to_string()
+        };
+        self.draw_text_fit(&ram_hdr, tc_x + 28.0, top_y + 7.0, (split_x - tc_x - 36.0).max(60.0), 11.5, true, [130, 205, 245]);
         let ram_hero = format!("{:.1} GB", ram_used);
         self.draw_text(&ram_hero, tc_x + 28.0, top_y + 21.0, 31.0, true, [0, 242, 255]);
         let hw_ram = self.measure_text(&ram_hero, 31.0, true);
@@ -469,8 +496,8 @@ impl OledRenderer {
                 .map(|a| truncate(a, 12))
                 .unwrap_or_else(|| "JUEGO 3D".to_string());
             format!("3D · {}", app_short)
-        } else if s.main_display_hz.is_some() {
-            "MONITOR 2K".to_string()
+        } else if !s.main_display_tag.is_empty() {
+            s.main_display_tag.clone()
         } else {
             "MONITOR".to_string()
         };
@@ -621,10 +648,11 @@ impl OledRenderer {
             );
         }
 
-        // 4. LEFT MAIN WING: [01] CPU (y = 88..424, h = 336) WITH INTEGRATED #000000 PUNCH-HOLE STEALTH COVE!
+        // 4. LEFT MAIN WING: [01] CPU WITH OPTIONAL PUNCH-HOLE STEALTH COVE!
         let main_y = 88.0 + sy;
-        let main_h = 336.0;
-        let use_sculpted_cove = !hide_left_hole;
+        let avail_mid_h = (h - 94.0).max(520.0);
+        let main_h = (avail_mid_h * 0.535).clamp(320.0, 440.0);
+        let use_sculpted_cove = has_physical_punch && !hide_left_hole;
         if use_sculpted_cove {
             self.draw_cpu_panel_with_punch_cove(
                 left_x,
@@ -647,19 +675,20 @@ impl OledRenderer {
                 Some(cyan_bright),
             );
         }
+        let cpu_hdr_tag = format!("[01] {}", if s.cpu_vendor.is_empty() { "CPU" } else { &s.cpu_vendor });
         self.draw_processor_wing_hud4(
             left_x,
             main_y,
             wing_w,
             main_h,
-            "[01] CPU",
-            &truncate(&s.cpu_name, 18),
+            &cpu_hdr_tag,
+            &truncate(&s.cpu_name, 19),
             s.cpu_temp_c,
             None,
             None,
             s.cpu_usage_pct,
             s.cpu_power_w,
-            125.0,
+            145.0,
             s.cpu_clock_mhz,
             s.cpu_vcore,
             use_sculpted_cove,
@@ -667,7 +696,7 @@ impl OledRenderer {
             [255, 72, 164],
         );
 
-        // 5. RIGHT MAIN WING: [02] GPU (y = 88..424, h = 336) WITH SIDE-BY-SIDE GPU TEMPERATURES!
+        // 5. RIGHT MAIN WING: [02] GPU WITH SIDE-BY-SIDE GPU TEMPERATURES!
         self.draw_chamfer_panel(
             right_x,
             main_y,
@@ -678,19 +707,20 @@ impl OledRenderer {
             (Color::from_rgba8(0, 255, 176, 165), 1.6),
             Some(magenta_accent),
         );
+        let gpu_hdr_tag = format!("[02] {}", if s.gpu_vendor.is_empty() { "GPU" } else { &s.gpu_vendor });
         self.draw_processor_wing_hud4(
             right_x,
             main_y,
             wing_w,
             main_h,
-            "[02] GPU",
-            &truncate(&s.gpu_name, 18),
+            &gpu_hdr_tag,
+            &truncate(&s.gpu_name, 19),
             s.gpu_temp_c,
             s.gpu_mem_temp_c,
             s.gpu_hotspot_c,
             s.gpu_usage_pct,
             s.gpu_power_w,
-            250.0,
+            280.0,
             s.gpu_clock_mhz,
             None,
             false,
@@ -698,9 +728,9 @@ impl OledRenderer {
             [255, 72, 164],
         );
 
-        // 6. LEFT BOTTOM WING: [03] PRIMARY DISKS (y = 430..717, h = 287 - full panel bottom!)
-        let dsk_y = 430.0 + sy;
-        let dsk_h = (h - 3.0) - 430.0;
+        // 6. LEFT BOTTOM WING: [03] PRIMARY DISKS
+        let dsk_y = main_y + main_h + 6.0;
+        let dsk_h = ((h - 3.0 + sy) - dsk_y).max(180.0);
         self.draw_chamfer_panel(
             left_x,
             dsk_y,
@@ -712,7 +742,7 @@ impl OledRenderer {
             Some(cyan_bright),
         );
         self.draw_text(
-            "[03] DISCOS // NVMe & SSD",
+            "[03] DISCOS // PRIMARIOS",
             left_x + 18.0,
             dsk_y + 9.0,
             13.5,
@@ -721,7 +751,7 @@ impl OledRenderer {
         );
         self.draw_drive_pair_panel(left_x + 14.0, dsk_y + 34.0, wing_w - 28.0, dsk_h - 46.0, &s.drive_temps, 0, s);
 
-        // 7. RIGHT BOTTOM WING: [04] SECONDARY DISKS (y = 430..717, h = 287 - full panel bottom!)
+        // 7. RIGHT BOTTOM WING: [04] SECONDARY DISKS
         self.draw_chamfer_panel(
             right_x,
             dsk_y,
@@ -742,7 +772,7 @@ impl OledRenderer {
         );
         self.draw_drive_pair_panel(right_x + 14.0, dsk_y + 34.0, wing_w - 28.0, dsk_h - 46.0, &s.drive_temps, 2, s);
 
-        // 8. BOTTOM-CENTER ANGLED TRAPEZOID (y = 601..717, flush to bottom!): [05] DATA IN / DATA OUT (56px!)
+        // 8. BOTTOM-CENTER ANGLED TRAPEZOID: [05] DATA IN / DATA OUT (56px!)
         let net_x = left_x + wing_w + 8.0;
         let net_w = (right_x - 8.0) - net_x;
         let net_h = 116.0;
@@ -757,7 +787,7 @@ impl OledRenderer {
         self.fill_and_stroke_polygon(&bot_trap, panel_bg, Some((cyan_border, 1.7)));
 
         self.draw_text(
-            "[05] RED EN TIEMPO REAL // DATA IN & DATA OUT (2.5 GbE)",
+            "[05] RED EN TIEMPO REAL // DATA IN & DATA OUT",
             net_x + cut_t + 10.0,
             net_y + 7.0,
             12.0,
@@ -1088,7 +1118,7 @@ impl OledRenderer {
                 } else {
                     "HDD"
                 };
-                let title = format!("D{} [{}] {}", d.drive_idx, kind, d.model);
+                let title = format!("{} · {}", d.model, kind);
                 self.draw_text_fit(&title, x + 12.0, sy + 9.0, w - 96.0, 13.5, true, [235, 244, 255]);
 
                 let (t_str, t_rgb) = match d.temp_c {
@@ -1180,7 +1210,7 @@ impl OledRenderer {
     }
 
     // =========================================================================
-    // HUD 1: INDUSTRIAL ORANGE & WAVEFORM GRIDS (Ref Image #1)
+    // HUD 2 (INTERNAL KEY "hud1"): INDUSTRIAL ORANGE & WAVEFORM GRIDS (TRANSLUCENT)
     // =========================================================================
     #[allow(clippy::too_many_arguments)]
     fn render_hud1_orange(
@@ -1190,6 +1220,7 @@ impl OledRenderer {
         h: f32,
         has_video_bg: bool,
         hide_left_hole: bool,
+        has_physical_punch: bool,
         _badge_label: Option<&str>,
         sx: f32,
         sy: f32,
@@ -1200,8 +1231,8 @@ impl OledRenderer {
         let gap = 12.0;
         let half_w = ((usable_w - gap) * 0.5).floor();
 
-        let bg = Color::from_rgba8(10, 11, 14, if has_video_bg { 198 } else { 255 });
-        let border = (Color::from_rgba8(68, 72, 82, 210), 1.4);
+        let bg = Color::from_rgba8(10, 11, 14, if has_video_bg { 148 } else { 252 });
+        let border = (Color::from_rgba8(255, 132, 32, if has_video_bg { 170 } else { 210 }), 1.4);
         let orange = Color::from_rgba8(255, 108, 26, 255);
         let orange_rgb = [255, 112, 32];
         let green_rgb = [34, 215, 96];
@@ -1263,27 +1294,34 @@ impl OledRenderer {
         self.draw_text_fit(&v_line1, rx + 18.0, r1_y + 40.0, half_w - 325.0, 17.0, true, [240, 244, 250]);
         self.draw_text_fit(&v_line2, rx + 18.0, r1_y + 72.0, half_w - 325.0, 15.5, true, [200, 212, 230]);
 
-        // Giant FPS / Hz in center-right of Top-Right card
+        // Giant FPS / Hz + 1% Low + Frametime in center-right of Top-Right card
         let (fps_v, fps_u, fps_tag, fps_col) = format_fps_display(s);
         let fx_fps = rx + half_w - 295.0;
-        self.draw_text_fit(&fps_tag, fx_fps, r1_y + 14.0, 145.0, 12.5, true, orange_rgb);
-        self.draw_text(&fps_v, fx_fps, r1_y + 34.0, 44.0, true, fps_col);
+        self.draw_text_fit(&fps_tag, fx_fps, r1_y + 10.0, 145.0, 12.0, true, orange_rgb);
+        self.draw_text(&fps_v, fx_fps, r1_y + 26.0, 44.0, true, fps_col);
         let fw_v = self.measure_text(&fps_v, 44.0, true);
-        self.draw_text(fps_u, fx_fps + fw_v + 6.0, r1_y + 52.0, 17.0, true, orange_rgb);
+        self.draw_text(fps_u, fx_fps + fw_v + 6.0, r1_y + 44.0, 17.0, true, orange_rgb);
+        let low_ft1 = format!(
+            "1%L: {} · {}ms",
+            s.fps_1pct_low.filter(|&v| v >= 0.5).map(|v| format!("{:.0}", v)).unwrap_or_else(|| "--".into()),
+            s.frametime_ms.filter(|&m| m > 0.05).map(|m| format!("{:.1}", m)).unwrap_or_else(|| "--".into()),
+        );
+        self.draw_text_fit(&low_ft1, fx_fps, r1_y + 84.0, 146.0, 13.5, true, [72, 245, 184]);
 
         self.draw_state_box(rx + half_w - 142.0, r1_y + 14.0, 128.0, r1_h - 28.0, s);
 
         // Row 2 (y = 150..490, h = 340): Left = CPU Card, Right = GPU Card
         let r2_y = r1_y + r1_h + gap;
-        let r2_h = 336.0;
+        let r2_h = (h * 0.466).clamp(310.0, 420.0);
         let cpu_hist: Vec<f32> = self.cpu_history.iter().copied().collect();
         let cpu_thist: Vec<f32> = self.cpu_temp_history.iter().copied().collect();
+        let cpu_v_hdr = format!("{} // PROCESADOR", if s.cpu_vendor.is_empty() { "CPU" } else { &s.cpu_vendor });
         self.draw_hud1_proc_card(
             pad_l,
             r2_y,
             half_w,
             r2_h,
-            "INTEL // PROCESADOR",
+            &cpu_v_hdr,
             &s.cpu_name,
             s.cpu_usage_pct,
             s.cpu_temp_c,
@@ -1292,7 +1330,7 @@ impl OledRenderer {
             s.cpu_clock_mhz,
             s.cpu_fan_pct,
             "CPU FAN",
-            !hide_left_hole,
+            has_physical_punch && !hide_left_hole,
             &cpu_hist,
             &cpu_thist,
             bg,
@@ -1306,12 +1344,13 @@ impl OledRenderer {
             .gpu_mem_temp_c
             .map(|t| ("VRAM", t))
             .or_else(|| s.gpu_hotspot_c.map(|t| ("HOT", t)));
+        let gpu_v_hdr = format!("{} // GRÁFICOS", if s.gpu_vendor.is_empty() { "GPU" } else { &s.gpu_vendor });
         self.draw_hud1_proc_card(
             rx,
             r2_y,
             half_w,
             r2_h,
-            "NVIDIA // GRÁFICOS",
+            &gpu_v_hdr,
             &s.gpu_name,
             s.gpu_usage_pct,
             s.gpu_temp_c,
@@ -1335,15 +1374,20 @@ impl OledRenderer {
 
         // Bottom-Left: RAM
         self.fill_and_stroke_rrect(pad_l, r3_y, c3_w, r3_h, 10.0, bg, Some(border));
-        self.draw_text("MEMORIA RAM", pad_l + 18.0, r3_y + 12.0, 15.0, true, orange_rgb);
+        let ram_hdr1 = if !s.ram_spec.is_empty() && s.ram_spec != "RAM" {
+            format!("MEMORIA RAM // {}", s.ram_spec)
+        } else {
+            "MEMORIA RAM".to_string()
+        };
+        self.draw_text_fit(&ram_hdr1, pad_l + 18.0, r3_y + 12.0, c3_w - 110.0, 15.0, true, orange_rgb);
         let ram_p = s.ram_usage_pct.unwrap_or(0.0);
         let rp_txt = format!("{:.0}%", ram_p);
         let rpw = self.measure_text(&rp_txt, 34.0, true);
         self.draw_text(&rp_txt, pad_l + c3_w - 18.0 - rpw, r3_y + 8.0, 34.0, true, [255, 255, 255]);
         let ram_hist: Vec<f32> = self.ram_history.iter().copied().collect();
-        self.draw_mini_waveform(pad_l + 18.0, r3_y + 52.0, c3_w - 36.0, r3_h - 96.0, &ram_hist, orange);
+        self.draw_mini_waveform(pad_l + 18.0, r3_y + 52.0, c3_w - 36.0, (r3_h - 96.0).max(36.0), &ram_hist, orange);
         let ram_u = s.ram_used_gb.unwrap_or(0.0);
-        let ram_t = s.ram_total_gb.unwrap_or(32.0);
+        let ram_t = s.ram_total_gb.unwrap_or(16.0);
         self.draw_text(
             &format!("USADA: {:.1} GB   ·   LIBRE: {:.1} GB", ram_u, (ram_t - ram_u).max(0.0)),
             pad_l + 18.0,
@@ -1405,7 +1449,7 @@ impl OledRenderer {
             let tw = self.measure_text(&t_txt, 19.0, true);
             self.draw_text(&t_txt, br_x + br_w - 16.0 - tw, dy - 2.0, 19.0, true, orange_rgb);
         }
-        if !hide_left_hole {
+        if has_physical_punch && !hide_left_hole {
             self.draw_discreet_left_punch_bezel(Color::from_rgba8(255, 108, 26, 175));
         }
     }
@@ -1492,7 +1536,7 @@ impl OledRenderer {
     }
 
     // =========================================================================
-    // HUD 2: TECHNICAL BLUEPRINT 3-COLUMN GRID (Ref Image #2)
+    // HUD 3 (INTERNAL KEY "hud2"): TECHNICAL BLUEPRINT 3-COLUMN GRID (TRANSLUCENT)
     // =========================================================================
     #[allow(clippy::too_many_arguments)]
     fn render_hud2_blueprint(
@@ -1502,6 +1546,7 @@ impl OledRenderer {
         h: f32,
         has_video_bg: bool,
         hide_left_hole: bool,
+        has_physical_punch: bool,
         _badge_label: Option<&str>,
         sx: f32,
         sy: f32,
@@ -1513,8 +1558,8 @@ impl OledRenderer {
         let gap = 14.0;
         let col_w = ((w - pad_l - pad_r - gap * 2.0) / 3.0).floor();
 
-        let bg = Color::from_rgba8(12, 18, 28, if has_video_bg { 200 } else { 252 });
-        let border = (Color::from_rgba8(54, 82, 114, 210), 1.5);
+        let bg = Color::from_rgba8(12, 18, 28, if has_video_bg { 148 } else { 252 });
+        let border = (Color::from_rgba8(64, 156, 224, if has_video_bg { 170 } else { 210 }), 1.5);
         let cyan = [56, 224, 255];
         let emerald = [52, 235, 168];
 
@@ -1552,13 +1597,18 @@ impl OledRenderer {
             Color::from_rgba8(56, 224, 255, 255),
         );
 
-        // Bottom of Col 1: RAM (indented right of left punch-hole cove at y=330..396!)
+        // Bottom of Col 1: RAM (indented right of left punch-hole cove at y=330..396 on 1600x720!)
         let ram_top = top_y + 340.0;
-        let ram_lx = if hide_left_hole { c1_x + 18.0 } else { c1_x + 74.0 };
+        let ram_lx = if !has_physical_punch || hide_left_hole { c1_x + 18.0 } else { c1_x + 74.0 };
         self.stroke_line(ram_lx, ram_top, c1_x + col_w - 16.0, ram_top, Color::from_rgba8(54, 82, 114, 150), 1.0);
-        self.draw_text("MEMORIA DEL SISTEMA // RAM", ram_lx, ram_top + 12.0, 13.5, true, cyan);
+        let ram_hdr2 = if !s.ram_spec.is_empty() && s.ram_spec != "RAM" {
+            format!("MEMORIA // {}", s.ram_spec)
+        } else {
+            "MEMORIA DEL SISTEMA // RAM".to_string()
+        };
+        self.draw_text_fit(&ram_hdr2, ram_lx, ram_top + 12.0, c1_x + col_w - 18.0 - ram_lx, 13.5, true, cyan);
         let ru = s.ram_used_gb.unwrap_or(0.0);
-        let rt = s.ram_total_gb.unwrap_or(32.0);
+        let rt = s.ram_total_gb.unwrap_or(16.0);
         let rp = s.ram_usage_pct.unwrap_or(0.0);
         self.draw_text(&format!("{:.1} GB", ru), ram_lx, ram_top + 38.0, 36.0, true, cyan);
         let r_pct_s = format!("{:.0}% (/ {:.0} GB)", rp, rt);
@@ -1663,7 +1713,7 @@ impl OledRenderer {
             );
             let kind = if d.is_nvme { "NVMe" } else if d.is_ssd { "SSD" } else { "HDD" };
             self.draw_text_fit(
-                &format!("DISK {} [{}] {}", d.drive_idx, kind, d.model),
+                &format!("{} · {}", d.model, kind),
                 c3_x + 28.0,
                 dy + 9.0,
                 col_w - 138.0,
@@ -1712,13 +1762,13 @@ impl OledRenderer {
             s.gpu_fan_pct.map(|v| format!("{:.0}%", v)).unwrap_or_else(|| "--%".into()),
         );
         self.draw_text_fit(&fans_s, c3_x + 18.0, bot_y + 80.0, col_w - 36.0, 16.5, true, [225, 236, 255]);
-        if !hide_left_hole {
+        if has_physical_punch && !hide_left_hole {
             self.draw_discreet_left_punch_bezel(Color::from_rgba8(56, 224, 255, 175));
         }
     }
 
     // =========================================================================
-    // HUD 3: CYBER MATRIX NEON CYAN & MAGENTA (Ref Image #3)
+    // HUD 4 (INTERNAL KEY "hud3"): CYBER MATRIX NEON CYAN & MAGENTA (TRANSLUCENT)
     // =========================================================================
     #[allow(clippy::too_many_arguments)]
     fn render_hud3_cyber_matrix(
@@ -1728,6 +1778,7 @@ impl OledRenderer {
         h: f32,
         has_video_bg: bool,
         hide_left_hole: bool,
+        has_physical_punch: bool,
         _badge_label: Option<&str>,
         sx: f32,
         sy: f32,
@@ -1737,7 +1788,7 @@ impl OledRenderer {
         let usable_w = w - pad_l - pad_r;
         let top_y = 5.0 + sy;
 
-        let bg = Color::from_rgba8(6, 12, 22, if has_video_bg { 204 } else { 250 });
+        let bg = Color::from_rgba8(6, 12, 22, if has_video_bg { 148 } else { 250 });
         let cyan = Color::from_rgba8(0, 242, 255, 255);
         let magenta = Color::from_rgba8(255, 46, 147, 255);
         let violet = Color::from_rgba8(168, 108, 255, 255);
@@ -1761,8 +1812,12 @@ impl OledRenderer {
 
         let (fn3, fu3, ftag3, fcol3) = format_fps_display(s);
         let fps_num = format!("{} {}", fn3, fu3);
-        self.draw_text(&ftag3, pad_l + 198.0, top_y + 8.0, 11.5, true, [135, 208, 240]);
-        self.draw_text(&fps_num, pad_l + 198.0, top_y + 22.0, 40.0, true, if s.fps_3d.is_some() { fcol3 } else { cyan_rgb });
+        let ft_low3 = match (s.fps_1pct_low.filter(|&v| v >= 0.5), s.frametime_ms.filter(|&m| m > 0.05)) {
+            (Some(l), Some(ms)) => format!("{} · 1%L {:.0} · {:.1}ms", ftag3, l, ms),
+            _ => ftag3,
+        };
+        self.draw_text_fit(&ft_low3, pad_l + 190.0, top_y + 8.0, 232.0, 11.5, true, [135, 208, 240]);
+        self.draw_text(&fps_num, pad_l + 190.0, top_y + 22.0, 40.0, true, if s.fps_3d.is_some() { fcol3 } else { cyan_rgb });
 
         let fan_x = pad_l + 430.0;
         self.draw_text("POTENCIA VENTILADORES // PWM %", fan_x, top_y + 8.0, 11.5, true, mag_rgb);
@@ -1837,7 +1892,7 @@ impl OledRenderer {
         );
         let chist: Vec<f32> = self.cpu_history.iter().copied().collect();
         if top_ch_h > 255.0 {
-            let wf_x = if !hide_left_hole { pad_l + 76.0 } else { pad_l + 18.0 };
+            let wf_x = if has_physical_punch && !hide_left_hole { pad_l + 76.0 } else { pad_l + 18.0 };
             let wf_w = (pad_l + ch_w - 18.0 - wf_x).max(60.0);
             self.draw_mini_waveform(wf_x, body_y + 242.0, wf_w, top_ch_h - 258.0, &chist, cyan);
         }
@@ -1879,22 +1934,34 @@ impl OledRenderer {
             self.draw_mini_waveform(gpu_x + 18.0, body_y + 242.0, ch_w - 36.0, top_ch_h - 258.0, &ghist, magenta);
         }
 
-        // Bottom-Left: SYSTEM MEMORY + VRAM ARRAY
+        // Bottom-Left: SYSTEM MEMORY + VRAM ARRAY (real SMBIOS DDR spec & real GPU VRAM capacity!)
         let ram_y = body_y + top_ch_h + gap;
         self.draw_chamfer_panel(pad_l, ram_y, ch_w, bot_ch_h, 14.0, bg, (Color::from_rgba8(0, 242, 255, 150), 1.5), None);
-        self.draw_text("MEMORIA RAM", pad_l + 18.0, ram_y + 12.0, 14.0, true, cyan_rgb);
+        let ram_hdr3 = if !s.ram_spec.is_empty() && s.ram_spec != "RAM" {
+            format!("MEMORIA // {}", s.ram_spec)
+        } else {
+            "MEMORIA RAM".to_string()
+        };
+        self.draw_text_fit(&ram_hdr3, pad_l + 18.0, ram_y + 12.0, ch_w - 36.0, 14.0, true, cyan_rgb);
         let ru = s.ram_used_gb.unwrap_or(0.0);
+        let rt = s.ram_total_gb.unwrap_or(16.0);
         let rp = s.ram_usage_pct.unwrap_or(0.0);
-        self.draw_text(&format!("{:.1} GB", ru), pad_l + 18.0, ram_y + 38.0, 36.0, true, cyan_rgb);
+        self.draw_text_fit(&format!("{:.1} / {:.0} GB", ru, rt), pad_l + 18.0, ram_y + 38.0, ch_w - 36.0, 32.0, true, cyan_rgb);
         self.draw_text(&format!("{:.0}% EN USO", rp), pad_l + 18.0, ram_y + 84.0, 16.5, true, [225, 238, 255]);
         self.draw_segmented_bar(pad_l + 18.0, ram_y + bot_ch_h - 32.0, ch_w - 36.0, 11.0, 22, (rp / 100.0) as f32, cyan_rgb, cyan_rgb);
 
         self.draw_chamfer_panel(gpu_x, ram_y, ch_w, bot_ch_h, 14.0, bg, (Color::from_rgba8(168, 108, 255, 170), 1.5), None);
         self.draw_text("VRAM DEDICADA GPU", gpu_x + 18.0, ram_y + 12.0, 14.0, true, [192, 142, 255]);
         let vram_gb = s.gpu_vram_mb.unwrap_or(0.0) / 1024.0;
-        self.draw_text(&format!("{:.1} GB", vram_gb), gpu_x + 18.0, ram_y + 38.0, 36.0, true, [192, 142, 255]);
-        self.draw_text("GDDR // RTX 5070", gpu_x + 18.0, ram_y + 84.0, 15.5, true, [225, 215, 255]);
-        self.draw_segmented_bar(gpu_x + 18.0, ram_y + bot_ch_h - 32.0, ch_w - 36.0, 11.0, 22, (vram_gb / 12.0).clamp(0.0, 1.0) as f32, [168, 108, 255], mag_rgb);
+        let vram_tot_gb = s.gpu_vram_total_mb.map(|m| m / 1024.0).filter(|&t| t > 0.4);
+        let vram_hero = match vram_tot_gb {
+            Some(vt) => format!("{:.1} / {:.0} GB", vram_gb, vt),
+            None => format!("{:.1} GB", vram_gb),
+        };
+        let vram_cap = vram_tot_gb.unwrap_or_else(|| vram_gb.max(8.0)).max(1.0);
+        self.draw_text_fit(&vram_hero, gpu_x + 18.0, ram_y + 38.0, ch_w - 36.0, 32.0, true, [192, 142, 255]);
+        self.draw_text_fit(&s.gpu_name, gpu_x + 18.0, ram_y + 84.0, ch_w - 36.0, 15.0, true, [225, 215, 255]);
+        self.draw_segmented_bar(gpu_x + 18.0, ram_y + bot_ch_h - 32.0, ch_w - 36.0, 11.0, 22, (vram_gb / vram_cap).clamp(0.0, 1.0) as f32, [168, 108, 255], mag_rgb);
 
         // CENTER-RIGHT COLUMN: GIANT NETWORK DATA IN & DATA OUT
         let net_col_x = pad_l + left_w + gap;
@@ -1908,7 +1975,7 @@ impl OledRenderer {
             (Color::from_rgba8(0, 242, 255, 150), 1.6),
             Some(cyan),
         );
-        self.draw_text("DATA STREAM // RED 2.5GbE", net_col_x + 18.0, body_y + 12.0, 14.0, true, cyan_rgb);
+        self.draw_text("DATA STREAM // RED EN VIVO", net_col_x + 18.0, body_y + 12.0, 14.0, true, cyan_rgb);
 
         let (in_n, in_u) = split_rate_num_unit(s.net_in_bps);
         self.draw_text("DATA IN (DESCARGA)", net_col_x + 18.0, body_y + 46.0, 13.5, true, [155, 225, 255]);
@@ -1963,7 +2030,7 @@ impl OledRenderer {
             );
             let kind = if d.is_nvme { "NVMe" } else if d.is_ssd { "SSD" } else { "HDD" };
             self.draw_text_fit(
-                &format!("D{} // {} [{}]", d.drive_idx, d.model, kind),
+                &format!("{} · {}", d.model, kind),
                 st_x + 24.0,
                 py + 10.0,
                 right_w - 122.0,
@@ -1992,210 +2059,653 @@ impl OledRenderer {
                 [0, 255, 176],
             );
         }
-        if !hide_left_hole {
+        if has_physical_punch && !hide_left_hole {
             self.draw_discreet_left_punch_bezel(Color::from_rgba8(0, 242, 255, 185));
         }
     }
 
     // =========================================================================
-    // HUD 5: COMPACT BOTTOM BAR (CLEAN FULL-CAMERA VIEW + BIGGER NUMBERS)
+    // HUD 5 (INTERNAL KEY "hud5"): PANORAMIC TOP & BOTTOM TRANSLUCENT DOCKS (100% DATA)
     // =========================================================================
+    #[allow(clippy::too_many_arguments)]
     fn render_hud5_minimal_bar(
         &mut self,
         s: &TelemetrySnapshot,
         w: f32,
         h: f32,
+        has_video_bg: bool,
         hide_left_hole: bool,
         badge_label: Option<&str>,
+        sx: f32,
+        sy: f32,
     ) {
-        let left_safe = if hide_left_hole { 80.0 } else { 8.0 };
-        let right_pad = 8.0;
-
-        if let Some(badge) = badge_label {
-            let bw = (self.measure_text(badge, 14.0, true) + 46.0).max(160.0);
-            self.fill_and_stroke_rrect(
-                left_safe,
-                10.0,
-                bw,
-                34.0,
-                11.0,
-                Color::from_rgba8(8, 12, 20, 205),
-                Some((Color::from_rgba8(0, 255, 163, 120), 1.2)),
-            );
-            self.fill_circle(left_safe + 18.0, 27.0, 5.0, Color::from_rgba8(0, 255, 163, 255));
-            self.draw_text(badge, left_safe + 31.0, 18.0, 14.0, true, [245, 248, 255]);
-        }
-
-        let bar_h = 112.0;
-        let bar_y = h - bar_h - 5.0;
+        let left_safe = (if hide_left_hole { 80.0 } else { 8.0 }) + sx;
+        let right_pad = 8.0 - sx;
         let bar_w = w - left_safe - right_pad;
+        let glass_alpha = if has_video_bg { 154 } else { 246 };
+        let glass_bg = Color::from_rgba8(7, 11, 19, glass_alpha);
 
         let dock_border = match s.alert_level {
-            AlertLevel::Ok => Color::from_rgba8(0, 238, 255, 115),
-            AlertLevel::Warning => Color::from_rgba8(255, 184, 0, 200),
+            AlertLevel::Ok => Color::from_rgba8(0, 238, 255, 155),
+            AlertLevel::Warning => Color::from_rgba8(255, 184, 0, 210),
             AlertLevel::Critical => Color::from_rgba8(255, 42, 92, 235),
         };
 
-        self.fill_and_stroke_rrect(
-            left_safe,
-            bar_y,
-            bar_w,
-            bar_h,
-            20.0,
-            Color::from_rgba8(7, 11, 19, 228),
-            Some((dock_border, 1.6)),
-        );
+        // 1. Top Panoramic Translucent Bar (h = 66): Badge + Voltages/MB + FPS/1%Low/Frametime + Fans PWM % + STATES
+        let top_y = 6.0 + sy;
+        let top_h = 66.0;
+        self.fill_and_stroke_rrect(left_safe, top_y, bar_w, top_h, 16.0, glass_bg, Some((dock_border, 1.5)));
+        let src_lbl = badge_label.unwrap_or("TELEMETRÍA KERNEL 24/7");
+        self.fill_circle(left_safe + 18.0, top_y + 20.0, 4.5, Color::from_rgba8(0, 255, 163, 255));
+        self.draw_text_fit(src_lbl, left_safe + 30.0, top_y + 11.0, 355.0, 13.0, true, [245, 248, 255]);
+        let v_summary = if s.volt_3v3.is_some() || s.volt_5v.is_some() || s.volt_12v.is_some() {
+            format!(
+                "3.3V:{} · 5V:{} · 12V:{} · BAT:{}{}",
+                s.volt_3v3.map(|v| format!("{:.2}", v)).unwrap_or_else(|| "--".into()),
+                s.volt_5v.map(|v| format!("{:.2}", v)).unwrap_or_else(|| "--".into()),
+                s.volt_12v.map(|v| format!("{:.1}", v)).unwrap_or_else(|| "--".into()),
+                s.volt_cmos_3v.map(|v| format!("{:.2}V", v)).unwrap_or_else(|| "OK".into()),
+                s.mobo_temp_c.map(|t| format!(" · MB {:.0}°", t)).unwrap_or_default(),
+            )
+        } else {
+            format!(
+                "PLACA: {} · RPM C/CH/G: {}/{}/{}",
+                s.mobo_temp_c.map(|t| format!("{:.0}°C", t)).unwrap_or_else(|| "OK".into()),
+                s.cpu_fan_rpm.map(|r| format!("{:.0}", r)).unwrap_or_else(|| "-".into()),
+                s.chassis_fan_rpm.map(|r| format!("{:.0}", r)).unwrap_or_else(|| "-".into()),
+                s.gpu_fan_rpm.map(|r| format!("{:.0}", r)).unwrap_or_else(|| "-".into()),
+            )
+        };
+        self.draw_text_fit(&v_summary, left_safe + 18.0, top_y + 38.0, 370.0, 12.0, true, [0, 242, 196]);
 
-        let weights: [f32; 8] = [0.125, 0.125, 0.140, 0.106, 0.156, 0.098, 0.140, 0.110];
-        let mut col_x = [0.0f32; 8];
-        let mut col_w = [0.0f32; 8];
+        self.stroke_line(left_safe + 398.0, top_y + 10.0, left_safe + 398.0, top_y + top_h - 10.0, Color::from_rgba8(0, 232, 255, 70), 1.0);
+        let (fn5, fu5, _ftag5, fps_c) = format_fps_display(s);
+        let disp_hdr = if s.fps_3d.is_some() {
+            format!("3D · {}", s.fps_3d_app.as_deref().unwrap_or("GAME"))
+        } else if !s.main_display_tag.is_empty() {
+            s.main_display_tag.clone()
+        } else {
+            "MONITOR".to_string()
+        };
+        self.draw_text_fit(&disp_hdr, left_safe + 414.0, top_y + 9.0, 210.0, 11.5, true, [255, 206, 72]);
+        self.draw_text(&format!("{} {}", fn5, fu5), left_safe + 414.0, top_y + 24.0, 34.0, true, fps_c);
+        let low_ft5 = format!(
+            "1% LOW: {}  ·  FT: {} ms",
+            s.fps_1pct_low.filter(|&v| v >= 0.5).map(|v| format!("{:.0}", v)).unwrap_or_else(|| "--".into()),
+            s.frametime_ms.filter(|&m| m > 0.05).map(|m| format!("{:.1}", m)).unwrap_or_else(|| "--".into()),
+        );
+        self.draw_text("ESTABILIDAD 10s", left_safe + 615.0, top_y + 10.0, 11.0, true, [130, 210, 248]);
+        self.draw_text_fit(&low_ft5, left_safe + 615.0, top_y + 30.0, 330.0, 21.0, true, [72, 255, 190]);
+
+        self.stroke_line(left_safe + 960.0, top_y + 10.0, left_safe + 960.0, top_y + top_h - 10.0, Color::from_rgba8(0, 232, 255, 70), 1.0);
+        self.draw_text("VENTILADORES // PWM %", left_safe + 976.0, top_y + 10.0, 11.0, true, [0, 238, 255]);
+        let fans_line = format!(
+            "CPU {} · CHA {} · GPU {}",
+            s.cpu_fan_pct.map(|v| format!("{:.0}%", v)).unwrap_or_else(|| "--%".into()),
+            s.chassis_fan_pct.map(|v| format!("{:.0}%", v)).unwrap_or_else(|| "--%".into()),
+            s.gpu_fan_pct.map(|v| format!("{:.0}%", v)).unwrap_or_else(|| "--%".into()),
+        );
+        self.draw_text_fit(&fans_line, left_safe + 976.0, top_y + 31.0, (bar_w - 1125.0).max(120.0), 21.0, true, [248, 252, 255]);
+        self.draw_state_box(left_safe + bar_w - 130.0, top_y + 7.0, 120.0, top_h - 14.0, s);
+
+        // 2. Bottom Panoramic Translucent Dock (h = 118): CPU | GPU | RAM | RED | 4 DRIVES
+        let bar_h = 118.0;
+        let bar_y = h - bar_h - 5.0 + sy;
+        self.fill_and_stroke_rrect(left_safe, bar_y, bar_w, bar_h, 18.0, glass_bg, Some((dock_border, 1.6)));
+
+        let weights: [f32; 5] = [0.20, 0.22, 0.16, 0.17, 0.25];
+        let mut col_x = [0.0f32; 5];
+        let mut col_w = [0.0f32; 5];
         let mut acc_x = left_safe;
-        for i in 0..8 {
+        for i in 0..5 {
             col_x[i] = acc_x;
             col_w[i] = (bar_w * weights[i]).floor();
             acc_x += col_w[i];
         }
-        col_w[7] = (left_safe + bar_w) - col_x[7];
+        col_w[4] = (left_safe + bar_w) - col_x[4];
 
-        for i in 1..7 {
-            self.stroke_line(
-                col_x[i],
-                bar_y + 14.0,
-                col_x[i],
-                bar_y + bar_h - 14.0,
-                Color::from_rgba8(140, 170, 215, 36),
-                1.0,
-            );
+        for i in 1..5 {
+            self.stroke_line(col_x[i], bar_y + 14.0, col_x[i], bar_y + bar_h - 14.0, Color::from_rgba8(140, 170, 215, 50), 1.0);
         }
 
-        let cpu_t = s.cpu_temp_c.map(|v| format!("{:.0}°", v)).unwrap_or_else(|| "--°".into());
+        let cpu_t = s.cpu_temp_c.map(|v| format!("{:.0}°C", v)).unwrap_or_else(|| "--°C".into());
         let cpu_u = s.cpu_usage_pct.map(|v| format!("{:.0}%", v)).unwrap_or_else(|| "--%".into());
-        let cpu_w = s.cpu_power_w.map(|v| format!("{:.0} W", v)).unwrap_or_else(|| "-- W".into());
+        let cpu_w = format!(
+            "{}{}",
+            s.cpu_power_w.map(|v| format!("{:.0}W", v)).unwrap_or_else(|| "--W".into()),
+            s.cpu_clock_mhz.map(|m| format!(" · {:.2}GHz", m / 1000.0)).unwrap_or_default(),
+        );
         self.draw_hud_cell(
             col_x[0] + 14.0,
-            bar_y,
-            col_w[0] - 22.0,
-            "CPU // i5",
+            bar_y + 4.0,
+            col_w[0] - 24.0,
+            &format!("{} // {}", s.cpu_vendor, s.cpu_name),
             [0, 238, 255],
             &format!("{} · {}", cpu_t, cpu_u),
-            25.0,
+            26.0,
             [248, 252, 255],
             &cpu_w,
-            20.0,
-            [96, 242, 255],
+            17.5,
+            [140, 235, 255],
         );
 
-        let gpu_t = s.gpu_temp_c.map(|v| format!("{:.0}°", v)).unwrap_or_else(|| "--°".into());
+        let gpu_t = s.gpu_temp_c.map(|v| format!("{:.0}°C", v)).unwrap_or_else(|| "--°C".into());
         let gpu_u = s.gpu_usage_pct.map(|v| format!("{:.0}%", v)).unwrap_or_else(|| "--%".into());
-        let gpu_w = match (s.gpu_power_w, s.gpu_mem_temp_c.or(s.gpu_hotspot_c)) {
-            (Some(pw), Some(mt)) => format!("{:.0}W · VRAM {:.0}°", pw, mt),
-            (Some(pw), None) => format!("{:.0} W", pw),
-            (None, _) => "-- W".into(),
-        };
+        let gpu_w = format!(
+            "{}{}{}",
+            s.gpu_power_w.map(|pw| format!("{:.0}W", pw)).unwrap_or_else(|| "--W".into()),
+            s.gpu_mem_temp_c.map(|mt| format!(" · VRAM {:.0}°", mt)).unwrap_or_default(),
+            s.gpu_hotspot_c.map(|ht| format!(" · HOT {:.0}°", ht)).unwrap_or_default(),
+        );
         self.draw_hud_cell(
             col_x[1] + 12.0,
-            bar_y,
-            col_w[1] - 20.0,
-            "GPU // RTX 5070",
+            bar_y + 4.0,
+            col_w[1] - 22.0,
+            &format!("{} // {}", s.gpu_vendor, s.gpu_name),
             [0, 255, 163],
             &format!("{} · {}", gpu_t, gpu_u),
-            25.0,
+            26.0,
             [248, 252, 255],
             &gpu_w,
-            17.5,
-            [108, 255, 198],
+            16.5,
+            [128, 255, 204],
         );
 
+        let ram_hdr5 = if !s.ram_spec.is_empty() && s.ram_spec != "RAM" {
+            format!("MEMORIA // {}", s.ram_spec)
+        } else {
+            "MEMORIA RAM".to_string()
+        };
+        let ram_gb = format!(
+            "{:.1}/{:.0} GB",
+            s.ram_used_gb.unwrap_or(0.0),
+            s.ram_total_gb.unwrap_or(16.0),
+        );
+        let ram_p = s.ram_usage_pct.map(|p| format!("{:.0}% EN USO", p)).unwrap_or_else(|| "--%".into());
         self.draw_hud_cell(
             col_x[2] + 12.0,
-            bar_y,
-            col_w[2] - 20.0,
-            "RED // IN · OUT",
-            [56, 189, 248],
-            &format!("IN {}", format_rate_dynamic(s.net_in_bps)),
-            21.5,
-            [0, 242, 255],
-            &format!("OUT {}", format_rate_dynamic(s.net_out_bps)),
-            20.0,
-            [186, 142, 255],
-        );
-
-        let ram_gb = s.ram_used_gb.map(|u| format!("{:.1} GB", u)).unwrap_or_else(|| "-- GB".into());
-        let ram_p = s.ram_usage_pct.map(|p| format!("{:.0}% USO", p)).unwrap_or_else(|| "--%".into());
-        self.draw_hud_cell(
-            col_x[3] + 12.0,
-            bar_y,
-            col_w[3] - 20.0,
-            "MEMORIA RAM",
+            bar_y + 4.0,
+            col_w[2] - 22.0,
+            &ram_hdr5,
             [186, 122, 255],
             &ram_gb,
-            23.5,
+            24.0,
             [248, 252, 255],
             &ram_p,
             16.5,
             [214, 178, 255],
         );
 
-        let d_temp = format_drive_temps_line(s);
-        let d_rw = format!(
-            "R {} · W {}",
-            format_rate_dynamic(s.disk_read_bps),
-            format_rate_dynamic(s.disk_write_bps)
-        );
         self.draw_hud_cell(
-            col_x[4] + 12.0,
-            bar_y,
-            col_w[4] - 20.0,
-            "DISCOS // TEMP & R/W",
-            [45, 212, 191],
-            &d_temp,
-            19.0,
-            [248, 252, 255],
-            &d_rw,
-            16.5,
-            [153, 246, 228],
+            col_x[3] + 12.0,
+            bar_y + 4.0,
+            col_w[3] - 22.0,
+            "RED // IN · OUT",
+            [56, 189, 248],
+            &format!("↓ {}", format_rate_dynamic(s.net_in_bps)),
+            23.0,
+            [0, 242, 255],
+            &format!("↑ {}", format_rate_dynamic(s.net_out_bps)),
+            21.0,
+            [186, 142, 255],
         );
 
-        let (fn5, fu5, ftag5, fps_c) = format_fps_display(s);
-        let fps_m = format!("{} {}", fn5, fu5);
-        self.draw_hud_cell(
-            col_x[5] + 12.0,
-            bar_y,
-            col_w[5] - 20.0,
-            "FPS PANTALLA",
-            [255, 184, 0],
-            &fps_m,
-            25.0,
-            fps_c,
-            &ftag5,
-            14.0,
-            [195, 206, 226],
+        // Compact 4-drive summary inside col 4
+        self.draw_text("DISCOS // TEMP & R/W", col_x[4] + 12.0, bar_y + 10.0, 11.5, true, [45, 212, 191]);
+        for (di, d) in s.drive_temps.iter().take(4).enumerate() {
+            let r = di / 2;
+            let c_idx = di % 2;
+            let cell_w4 = (col_w[4] - 26.0) * 0.5;
+            let dx = col_x[4] + 12.0 + (c_idx as f32) * (cell_w4 + 4.0);
+            let dy = bar_y + 30.0 + (r as f32) * 42.0;
+            let ts = d.temp_c.map(|t| format!("{}°C", t)).unwrap_or_else(|| "OK".into());
+            self.draw_text_fit(&format!("{} {}", d.model, ts), dx, dy, cell_w4, 12.5, true, [242, 248, 255]);
+            self.draw_text_fit(
+                &format!("R:{} W:{}", format_rate_dynamic(d.read_bps), format_rate_dynamic(d.write_bps)),
+                dx,
+                dy + 17.0,
+                cell_w4,
+                11.5,
+                true,
+                [120, 245, 208],
+            );
+        }
+    }
+
+    // =========================================================================
+    // HUD 6 (INTERNAL KEY "hud6"): HUMAN PRO ★ — ERGONOMIC HUMAN-FACTORS MASTER
+    // Cognitive side-by-side symmetrical CPU & GPU sightlines + pre-attentive colors
+    // + 100% of HUD 1 telemetry + smoked-glass translucency over live video/cameras!
+    // =========================================================================
+    #[allow(clippy::too_many_arguments)]
+    fn render_hud6_human_pro(
+        &mut self,
+        s: &TelemetrySnapshot,
+        w: f32,
+        h: f32,
+        has_video_bg: bool,
+        hide_left_hole: bool,
+        has_physical_punch: bool,
+        badge_label: Option<&str>,
+        sx: f32,
+        sy: f32,
+    ) {
+        let pad_l = (if hide_left_hole { 78.0 } else { 8.0 }) + sx;
+        let pad_r = 8.0 - sx;
+        let usable_w = w - pad_l - pad_r;
+        let gap = 10.0;
+
+        let glass_bg = Color::from_rgba8(8, 14, 24, if has_video_bg { 148 } else { 248 });
+        let border = (Color::from_rgba8(76, 168, 220, if has_video_bg { 155 } else { 200 }), 1.5);
+        let em_border = (Color::from_rgba8(42, 212, 168, if has_video_bg { 155 } else { 200 }), 1.5);
+        let cyan_col = Color::from_rgba8(34, 228, 255, 255);
+        let em_col = Color::from_rgba8(32, 242, 168, 255);
+        let vio_col = Color::from_rgba8(184, 132, 255, 255);
+        let ice = [244, 249, 255];
+        let slate = [148, 184, 216];
+        let cyan_rgb = [34, 228, 255];
+        let em_rgb = [32, 242, 168];
+        let vio_rgb = [184, 132, 255];
+
+        // ZONE 1: TOP EYE-ENTRY HORIZON (y = 6..84)
+        let top_y = 6.0 + sy;
+        let top_h = 78.0;
+        let w_health = (usable_w * 0.25).floor();
+        let w_fluid = (usable_w * 0.48).floor();
+        let w_fans = usable_w - w_health - w_fluid - gap * 2.0;
+
+        // 1A. Far-Left Peripheral Health Pill & Motherboard Voltages
+        self.fill_and_stroke_rrect(pad_l, top_y, w_health, top_h, 14.0, glass_bg, Some(border));
+        self.draw_state_box(pad_l + 8.0, top_y + 8.0, 104.0, top_h - 16.0, s);
+        let vx = pad_l + 120.0;
+        let vw_av = (w_health - 128.0).max(60.0);
+        let src_title = badge_label.unwrap_or("HUMAN PRO // TELEMETRÍA 24/7");
+        self.draw_text_fit(src_title, vx, top_y + 10.0, vw_av, 12.0, true, ice);
+        let (vl1, vl2) = if s.volt_3v3.is_some() || s.volt_5v.is_some() || s.volt_12v.is_some() {
+            (
+                format!(
+                    "3.3V:{}  5V:{}  12V:{}",
+                    s.volt_3v3.map(|v| format!("{:.2}", v)).unwrap_or_else(|| "--".into()),
+                    s.volt_5v.map(|v| format!("{:.2}", v)).unwrap_or_else(|| "--".into()),
+                    s.volt_12v.map(|v| format!("{:.1}", v)).unwrap_or_else(|| "--".into()),
+                ),
+                format!(
+                    "BAT CMOS: {}{}",
+                    s.volt_cmos_3v.map(|v| format!("{:.2}V", v)).unwrap_or_else(|| "OK".into()),
+                    s.mobo_temp_c.map(|t| format!(" · MB {:.0}°C", t)).unwrap_or_default(),
+                ),
+            )
+        } else {
+            (
+                format!(
+                    "PLACA: {} · VRAM: {}",
+                    s.mobo_temp_c.map(|t| format!("{:.0}°C", t)).unwrap_or_else(|| "OK".into()),
+                    s.gpu_vram_mb.map(|m| format!("{:.1}G", m / 1024.0)).unwrap_or_else(|| "OK".into()),
+                ),
+                format!(
+                    "RPM C/G: {} / {}",
+                    s.cpu_fan_rpm.map(|r| format!("{:.0}", r)).unwrap_or_else(|| "-".into()),
+                    s.gpu_fan_rpm.map(|r| format!("{:.0}", r)).unwrap_or_else(|| "-".into()),
+                ),
+            )
+        };
+        self.draw_text_fit(&vl1, vx, top_y + 33.0, vw_av, 11.5, true, slate);
+        self.draw_text_fit(&vl2, vx, top_y + 53.0, vw_av, 11.5, true, em_rgb);
+
+        // 1B. Dead-Center Visual Fluidity Anchor (Giant FPS / Hz + Frametime + 1% Low)
+        let fx = pad_l + w_health + gap;
+        let is_game = s.fps_3d.is_some();
+        let fluid_brd = if is_game {
+            (Color::from_rgba8(255, 212, 56, 200), 1.6)
+        } else {
+            border
+        };
+        self.fill_and_stroke_rrect(fx, top_y, w_fluid, top_h, 14.0, glass_bg, Some(fluid_brd));
+        let (fps_num, fps_unit, _, fps_rgb) = format_fps_display(s);
+        let disp_tag = if is_game {
+            format!("3D · {}", s.fps_3d_app.as_deref().map(|a| truncate(a, 14)).unwrap_or_else(|| "GAME".into()))
+        } else if !s.main_display_tag.is_empty() {
+            s.main_display_tag.clone()
+        } else {
+            "MONITOR".to_string()
+        };
+        let r_anchor = fx + w_fluid - 18.0;
+        let sub_div = r_anchor - 266.0;
+        self.draw_text(&fps_num, fx + 18.0, top_y + 2.0, 56.0, true, fps_rgb);
+        let fnw = self.measure_text(&fps_num, 56.0, true);
+        self.draw_text(fps_unit, fx + 26.0 + fnw, top_y + 14.0, 22.0, true, if is_game { [255, 212, 52] } else { cyan_rgb });
+        self.draw_text_fit(
+            &disp_tag,
+            fx + 26.0 + fnw,
+            top_y + 46.0,
+            (sub_div - (fx + 32.0 + fnw)).max(50.0),
+            12.0,
+            true,
+            if is_game { [255, 232, 138] } else { slate },
+        );
+        self.stroke_line(sub_div, top_y + 13.0, sub_div, top_y + top_h - 13.0, Color::from_rgba8(120, 190, 235, 75), 1.1);
+
+        let hdr_c = if is_game { [255, 214, 96] } else { [130, 212, 248] };
+        let ft_anc = r_anchor - 134.0;
+        let ft_hw = self.measure_text("FRAMETIME", 11.0, true);
+        self.draw_text("FRAMETIME", ft_anc - ft_hw, top_y + 8.0, 11.0, true, hdr_c);
+        let ft_s = match s.frametime_ms.filter(|&m| m > 0.05) {
+            Some(ms) if ms < 100.0 => format!("{:.1}", ms),
+            Some(ms) => format!("{:.0}", ms),
+            None => "--".to_string(),
+        };
+        let msw = self.measure_text("ms", 14.5, true);
+        let ftw = self.measure_text(&ft_s, 34.0, true);
+        self.draw_text("ms", ft_anc - msw, top_y + 41.0, 14.5, true, hdr_c);
+        self.draw_text(&ft_s, ft_anc - msw - 4.0 - ftw, top_y + 24.0, 34.0, true, ice);
+
+        let low_hdr = if is_game { "1% LOW · 10s" } else { "1% LOW · DWM" };
+        let lhw = self.measure_text(low_hdr, 11.0, true);
+        self.draw_text(low_hdr, r_anchor - lhw, top_y + 8.0, 11.0, true, hdr_c);
+        let ref_r = s.fps_3d.or_else(|| s.main_display_hz.map(|h| h as f64)).unwrap_or(60.0).max(1.0);
+        let (low_s, low_c) = if let Some(l1) = s.fps_1pct_low.filter(|&v| v >= 0.5) {
+            let ratio = l1 / ref_r;
+            let c = if ratio >= 0.76 { [72, 255, 184] } else if ratio >= 0.54 { [255, 198, 48] } else { [255, 68, 108] };
+            (format!("{:.0}", l1), c)
+        } else {
+            ("--".to_string(), slate)
+        };
+        let fpsw = self.measure_text("FPS", 14.5, true);
+        let loww = self.measure_text(&low_s, 34.0, true);
+        self.draw_text("FPS", r_anchor - fpsw, top_y + 41.0, 14.5, true, hdr_c);
+        self.draw_text(&low_s, r_anchor - fpsw - 4.0 - loww, top_y + 24.0, 34.0, true, low_c);
+
+        // 1C. Top-Right Cooling PWM % Triad
+        let rx_fan = fx + w_fluid + gap;
+        self.fill_and_stroke_rrect(rx_fan, top_y, w_fans, top_h, 14.0, glass_bg, Some(border));
+        self.draw_text_fit("POTENCIA VENTILADORES // PWM %", rx_fan + 14.0, top_y + 8.0, w_fans - 28.0, 11.5, true, slate);
+        let f_cw = (w_fans - 28.0) / 3.0;
+        for (idx, (lbl, pct_opt, rgb)) in [
+            ("CPU", s.cpu_fan_pct, cyan_rgb),
+            ("CHA", s.chassis_fan_pct, em_rgb),
+            ("GPU", s.gpu_fan_pct, vio_rgb),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let fpx = rx_fan + 14.0 + (idx as f32) * f_cw;
+            let p_txt = pct_opt.map(|v| format!("{:.0}%", v)).unwrap_or_else(|| "--%".into());
+            self.draw_text(lbl, fpx, top_y + 32.0, 12.5, true, slate);
+            let lw = self.measure_text(lbl, 12.5, true);
+            self.draw_text_fit(&p_txt, fpx + lw + 5.0, top_y + 24.0, f_cw - lw - 8.0, 22.0, true, rgb);
+            self.draw_segmented_bar(fpx, top_y + 58.0, f_cw - 10.0, 8.0, 10, (pct_opt.unwrap_or(0.0) / 100.0) as f32, rgb, rgb);
+        }
+
+        // ZONE 2: TWIN SYMMETRICAL SILICON CARDS (CPU LEFT vs GPU RIGHT — IDENTICAL HUMAN SIGHTLINES)
+        let bot_h = 194.0;
+        let mid_y = top_y + top_h + gap;
+        let mid_h = ((h - 6.0 + sy) - bot_h - gap - mid_y).max(280.0);
+        let half_w = ((usable_w - gap) * 0.5).floor();
+
+        let cpu_hist: Vec<f32> = self.cpu_history.iter().copied().collect();
+        let cpu_meta = format!(
+            "{}{}",
+            s.cpu_clock_mhz.map(|m| format!("{:.2} GHz", m / 1000.0)).unwrap_or_default(),
+            s.cpu_vcore.map(|v| format!("  ·  {:.3} V", v)).unwrap_or_default(),
+        );
+        self.draw_human_pro_silicon_card(
+            pad_l,
+            mid_y,
+            half_w,
+            mid_h,
+            &format!("PROCESADOR · {} {}", s.cpu_vendor, s.cpu_name),
+            cpu_meta.trim(),
+            s.cpu_temp_c,
+            None,
+            None,
+            s.cpu_usage_pct,
+            s.cpu_power_w,
+            145.0,
+            has_physical_punch && !hide_left_hole,
+            &cpu_hist,
+            cyan_rgb,
+            cyan_col,
+            glass_bg,
+            border,
         );
 
-        let f1 = format!(
-            "CPU {} · CHA {}",
-            s.cpu_fan_pct.map(|v| format!("{:.0}%", v)).unwrap_or_else(|| "--%".into()),
-            s.chassis_fan_pct.map(|v| format!("{:.0}%", v)).unwrap_or_else(|| "--%".into()),
-        );
-        let f2 = format!(
-            "GPU FAN {}",
-            s.gpu_fan_pct.map(|v| format!("{:.0}%", v)).unwrap_or_else(|| "--%".into())
-        );
-        self.draw_hud_cell(
-            col_x[6] + 12.0,
-            bar_y,
-            col_w[6] - 18.0,
-            "FANS % // PWM",
-            [129, 140, 248],
-            &f1,
-            18.5,
-            [248, 252, 255],
-            &f2,
-            17.5,
-            [188, 198, 255],
+        let gpu_hist: Vec<f32> = self.gpu_history.iter().copied().collect();
+        let vram_tag = match (s.gpu_vram_mb, s.gpu_vram_total_mb) {
+            (Some(u), Some(t)) if t > 400.0 => format!("VRAM {:.1}/{:.0} GB", u / 1024.0, t / 1024.0),
+            (Some(u), _) => format!("VRAM {:.1} GB", u / 1024.0),
+            (None, Some(t)) if t > 400.0 => format!("VRAM {:.0} GB", t / 1024.0),
+            _ => String::new(),
+        };
+        let gpu_meta = match (s.gpu_clock_mhz, !vram_tag.is_empty()) {
+            (Some(m), true) => format!("{:.2} GHz  ·  {}", m / 1000.0, vram_tag),
+            (Some(m), false) => format!("{:.2} GHz", m / 1000.0),
+            (None, true) => vram_tag.clone(),
+            (None, false) => String::new(),
+        };
+        self.draw_human_pro_silicon_card(
+            pad_l + half_w + gap,
+            mid_y,
+            half_w,
+            mid_h,
+            &format!("TARJETA GRÁFICA · {} {}", s.gpu_vendor, s.gpu_name),
+            &gpu_meta,
+            s.gpu_temp_c,
+            s.gpu_mem_temp_c,
+            s.gpu_hotspot_c,
+            s.gpu_usage_pct,
+            s.gpu_power_w,
+            285.0,
+            false,
+            &gpu_hist,
+            em_rgb,
+            em_col,
+            glass_bg,
+            em_border,
         );
 
-        self.draw_state_box(col_x[7] + 6.0, bar_y + 10.0, col_w[7] - 14.0, bar_h - 20.0, s);
+        // ZONE 3: BOTTOM INFRASTRUCTURE DECK (RAM & VRAM | LIVE NETWORK | 4 DRIVES 2x2)
+        let bot_y = mid_y + mid_h + gap;
+        let w_ram = (usable_w * 0.25).floor();
+        let w_net = (usable_w * 0.31).floor();
+        let w_dsk = usable_w - w_ram - w_net - gap * 2.0;
+
+        // 3A. RAM + Dedicated GPU VRAM
+        self.fill_and_stroke_rrect(pad_l, bot_y, w_ram, bot_h, 14.0, glass_bg, Some(border));
+        let ram_hdr6 = if !s.ram_spec.is_empty() && s.ram_spec != "RAM" {
+            format!("MEMORIA RAM // {}", s.ram_spec)
+        } else {
+            "MEMORIA RAM".to_string()
+        };
+        self.draw_text_fit(&ram_hdr6, pad_l + 16.0, bot_y + 10.0, w_ram - 90.0, 12.5, true, slate);
+        let rp = s.ram_usage_pct.unwrap_or(0.0);
+        let rp_s = format!("{:.0}%", rp);
+        let rpw = self.measure_text(&rp_s, 26.0, true);
+        self.draw_text(&rp_s, pad_l + w_ram - 16.0 - rpw, bot_y + 8.0, 26.0, true, cyan_rgb);
+
+        let ru = s.ram_used_gb.unwrap_or(0.0);
+        let rt = s.ram_total_gb.unwrap_or(16.0);
+        let ru_s = format!("{:.1}", ru);
+        self.draw_text(&ru_s, pad_l + 16.0, bot_y + 32.0, 44.0, true, ice);
+        let ruw = self.measure_text(&ru_s, 44.0, true);
+        self.draw_text_fit(&format!("/ {:.0} GB", rt), pad_l + 24.0 + ruw, bot_y + 46.0, (w_ram - ruw - 40.0).max(40.0), 22.0, true, slate);
+        self.draw_segmented_bar(pad_l + 16.0, bot_y + 90.0, w_ram - 32.0, 9.5, 24, (rp / 100.0) as f32, cyan_rgb, vio_rgb);
+        self.draw_text_fit(&format!("DISPONIBLE: {:.1} GB", (rt - ru).max(0.0)), pad_l + 16.0, bot_y + 108.0, w_ram - 32.0, 12.5, true, em_rgb);
+
+        let vu_gb = s.gpu_vram_mb.unwrap_or(0.0) / 1024.0;
+        let vt_gb = s.gpu_vram_total_mb.map(|m| m / 1024.0).filter(|&t| t > 0.4).unwrap_or_else(|| vu_gb.max(8.0)).max(1.0);
+        let v_lbl6 = if vram_tag.is_empty() { format!("VRAM {:.1} GB", vu_gb) } else { vram_tag };
+        self.draw_text_fit(&format!("{} · {}", v_lbl6, s.gpu_name), pad_l + 16.0, bot_y + 136.0, w_ram - 32.0, 12.0, true, [208, 180, 255]);
+        self.draw_segmented_bar(pad_l + 16.0, bot_y + 158.0, w_ram - 32.0, 8.5, 24, (vu_gb / vt_gb).clamp(0.0, 1.0) as f32, vio_rgb, em_rgb);
+
+        // 3B. Live Network IN & OUT
+        let nx = pad_l + w_ram + gap;
+        self.fill_and_stroke_rrect(nx, bot_y, w_net, bot_h, 14.0, glass_bg, Some(border));
+        self.draw_text("RED EN TIEMPO REAL // DESCARGA & SUBIDA", nx + 16.0, bot_y + 10.0, 12.5, true, slate);
+        let half_net = (w_net - 42.0) * 0.5;
+        self.draw_text("↓ DATA IN", nx + 16.0, bot_y + 34.0, 11.5, true, cyan_rgb);
+        self.draw_text_fit(&format_rate_dynamic(s.net_in_bps), nx + 16.0, bot_y + 52.0, half_net, 32.0, true, ice);
+        let hin: Vec<f32> = self.net_in_history.iter().copied().collect();
+        self.draw_mini_waveform(nx + 16.0, bot_y + 94.0, half_net, bot_h - 108.0, &hin, cyan_col);
+
+        let nox = nx + 26.0 + half_net;
+        self.draw_text("↑ DATA OUT", nox, bot_y + 34.0, 11.5, true, vio_rgb);
+        self.draw_text_fit(&format_rate_dynamic(s.net_out_bps), nox, bot_y + 52.0, half_net, 32.0, true, ice);
+        let hout: Vec<f32> = self.net_out_history.iter().copied().collect();
+        self.draw_mini_waveform(nox, bot_y + 94.0, half_net, bot_h - 108.0, &hout, vio_col);
+
+        // 3C. All 4 Drives in Clean 2x2 Matrix
+        let dx = nx + w_net + gap;
+        self.fill_and_stroke_rrect(dx, bot_y, w_dsk, bot_h, 14.0, glass_bg, Some(em_border));
+        self.draw_text("ALMACENAMIENTO EN VIVO // TEMPERATURA & LECTURA / ESCRITURA", dx + 16.0, bot_y + 10.0, 12.5, true, slate);
+        let d_gap = 8.0;
+        let dc_w = (w_dsk - 28.0 - d_gap) * 0.5;
+        let dc_h = (bot_h - 42.0 - d_gap) * 0.5;
+        for idx in 0..4usize {
+            let r = idx / 2;
+            let c_idx = idx % 2;
+            let cx = dx + 14.0 + (c_idx as f32) * (dc_w + d_gap);
+            let cy = bot_y + 32.0 + (r as f32) * (dc_h + d_gap);
+            self.fill_and_stroke_rrect(
+                cx,
+                cy,
+                dc_w,
+                dc_h,
+                8.0,
+                Color::from_rgba8(11, 20, 36, if has_video_bg { 115 } else { 175 }),
+                Some((Color::from_rgba8(48, 92, 136, 125), 1.0)),
+            );
+            if let Some(d) = s.drive_temps.get(idx) {
+                let kind = if d.is_nvme { "NVMe" } else if d.is_ssd { "SSD" } else { "HDD" };
+                self.draw_text_fit(&format!("{} · {}", d.model, kind), cx + 10.0, cy + 6.0, dc_w - 74.0, 12.0, true, ice);
+                let (ts, tc) = match d.temp_c {
+                    Some(t) if t >= d.crit_c => (format!("{}°C", t), [255, 64, 96]),
+                    Some(t) if t >= d.warn_c => (format!("{}°C", t), [255, 198, 48]),
+                    Some(t) => (format!("{}°C", t), cyan_rgb),
+                    None => ("OK".to_string(), em_rgb),
+                };
+                let tw = self.measure_text(&ts, 20.0, true);
+                self.draw_text(&ts, cx + dc_w - 10.0 - tw, cy + 4.0, 20.0, true, tc);
+                self.draw_text_fit(
+                    &format!("R: {}  ·  W: {}", format_rate_dynamic(d.read_bps), format_rate_dynamic(d.write_bps)),
+                    cx + 10.0,
+                    cy + 30.0,
+                    dc_w - 20.0,
+                    13.0,
+                    true,
+                    [210, 248, 236],
+                );
+                let act_f = (((d.read_bps + d.write_bps) / (100.0 * 1024.0 * 1024.0)) as f32).clamp(0.06, 1.0);
+                self.draw_segmented_bar(cx + 10.0, cy + dc_h - 14.0, dc_w - 20.0, 6.0, 16, act_f, cyan_rgb, em_rgb);
+            } else {
+                self.draw_text("RANURA LIBRE", cx + 12.0, cy + dc_h * 0.36, 12.0, true, [95, 124, 152]);
+            }
+        }
+
+        if has_physical_punch && !hide_left_hole {
+            self.draw_discreet_left_punch_bezel(Color::from_rgba8(34, 228, 255, 175));
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn draw_human_pro_silicon_card(
+        &mut self,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        title: &str,
+        right_meta: &str,
+        core_temp: Option<f64>,
+        vram_temp: Option<f64>,
+        hot_temp: Option<f64>,
+        load_pct: Option<f64>,
+        watts: Option<f64>,
+        max_watts: f64,
+        avoid_left_cove: bool,
+        hist: &[f32],
+        accent_rgb: [u8; 3],
+        accent_col: Color,
+        glass_bg: Color,
+        border: (Color, f32),
+    ) {
+        self.fill_and_stroke_rrect(x, y, w, h, 16.0, glass_bg, Some(border));
+        let ice = [246, 250, 255];
+        let slate = [148, 184, 216];
+
+        self.draw_text_fit(title, x + 18.0, y + 12.0, w * 0.62, 15.5, true, accent_rgb);
+        if !right_meta.is_empty() {
+            let mw = self.measure_text(right_meta, 13.0, true);
+            self.draw_text(right_meta, x + w - 18.0 - mw, y + 14.0, 13.0, true, [205, 228, 248]);
+        }
+        self.stroke_line(x + 18.0, y + 39.0, x + w - 18.0, y + 39.0, Color::from_rgba8(120, 180, 230, 60), 1.0);
+
+        let col_w = (w - 52.0) / 3.0;
+        let c1_x = x + 18.0;
+        let c2_x = c1_x + col_w + 8.0;
+        let c3_x = c2_x + col_w + 8.0;
+        let my = y + 48.0;
+
+        // Col 1: Temperature (Core + optional VRAM / HotSpot)
+        self.draw_text("TEMPERATURA", c1_x, my, 11.5, true, slate);
+        let t_val = core_temp.unwrap_or(0.0);
+        let t_col = temp_severity_rgb(t_val, ice);
+        let has_extra = vram_temp.is_some() || hot_temp.is_some();
+        let core_px = if has_extra { 46.0 } else { 54.0 };
+        let t_s = core_temp.map(|v| format!("{:.0}°C", v)).unwrap_or_else(|| "--°C".into());
+        self.draw_text(&t_s, c1_x, my + 16.0, core_px, true, t_col);
+        if has_extra {
+            let tw = self.measure_text(&t_s, core_px, true);
+            let mut ey = my + 20.0;
+            if let Some(vt) = vram_temp {
+                self.draw_text_fit(
+                    &format!("VRAM {:.0}°C", vt),
+                    c1_x + tw + 10.0,
+                    ey,
+                    (col_w - tw - 12.0).max(52.0),
+                    13.0,
+                    true,
+                    temp_severity_rgb(vt, accent_rgb),
+                );
+                ey += 20.0;
+            }
+            if let Some(ht) = hot_temp {
+                self.draw_text_fit(
+                    &format!("HOT {:.0}°C", ht),
+                    c1_x + tw + 10.0,
+                    ey,
+                    (col_w - tw - 12.0).max(52.0),
+                    13.0,
+                    true,
+                    temp_severity_rgb(ht, [255, 206, 88]),
+                );
+            }
+        }
+        self.draw_segmented_bar(c1_x, my + 82.0, col_w - 6.0, 9.0, 16, (t_val / 95.0).clamp(0.0, 1.0) as f32, accent_rgb, t_col);
+
+        // Col 2: Load %
+        self.draw_text("USO / CARGA", c2_x, my, 11.5, true, slate);
+        let u_val = load_pct.unwrap_or(0.0);
+        let u_s = load_pct.map(|v| format!("{:.0}%", v)).unwrap_or_else(|| "--%".into());
+        self.draw_text(&u_s, c2_x, my + 16.0, 54.0, true, ice);
+        self.draw_segmented_bar(c2_x, my + 82.0, col_w - 6.0, 9.0, 16, (u_val / 100.0).clamp(0.0, 1.0) as f32, accent_rgb, ice);
+
+        // Col 3: Power Watts
+        self.draw_text("POTENCIA", c3_x, my, 11.5, true, slate);
+        let w_val = watts.unwrap_or(0.0);
+        let w_s = match watts {
+            Some(v) if v < 100.0 => format!("{:.1} W", v),
+            Some(v) => format!("{:.0} W", v),
+            None => "-- W".into(),
+        };
+        self.draw_text_fit(&w_s, c3_x, my + 22.0, col_w, 46.0, true, accent_rgb);
+        self.draw_segmented_bar(c3_x, my + 82.0, col_w, 9.0, 16, (w_val / max_watts).clamp(0.0, 1.0) as f32, accent_rgb, [255, 196, 64]);
+
+        // Full-Width Rolling Load Waveform across bottom (indented past physical left punch-hole if present)
+        let sp_x = if avoid_left_cove { x + 76.0 } else { x + 18.0 };
+        let sp_w = (x + w - 18.0 - sp_x).max(60.0);
+        let sp_y = my + 104.0;
+        let sp_h = (y + h - 14.0 - sp_y).max(52.0);
+        self.draw_mini_waveform(sp_x, sp_y, sp_w, sp_h, hist, accent_col);
     }
 
     // =========================================================================
@@ -2352,6 +2862,7 @@ impl OledRenderer {
     }
 
     pub fn draw_notice_banner(&mut self, msg: &str, is_warning: bool) {
+        self.scale = 1.0;
         let w = self.pixmap.width() as f32;
         let h = self.pixmap.height() as f32;
         let bw = (self.measure_text(msg, 16.0, true) + 64.0).min(w - 120.0);
@@ -2424,11 +2935,12 @@ impl OledRenderer {
             return;
         };
 
+        let xform = Transform::from_scale(self.scale, self.scale);
         let mut paint = Paint::default();
         paint.set_color(fill_col);
         paint.anti_alias = true;
         self.pixmap
-            .fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            .fill_path(&path, &paint, FillRule::Winding, xform, None);
 
         if let Some((b_col, b_w)) = border {
             let mut sp = Paint::default();
@@ -2440,7 +2952,7 @@ impl OledRenderer {
                 ..Default::default()
             };
             self.pixmap
-                .stroke_path(&path, &sp, &stroke, Transform::identity(), None);
+                .stroke_path(&path, &sp, &stroke, xform, None);
         }
     }
 
@@ -2552,6 +3064,7 @@ impl OledRenderer {
         fill_pb.line_to(x + pad + pw, y + h - pad);
         fill_pb.close();
 
+        let xform = Transform::from_scale(self.scale, self.scale);
         let [r, g, b] = color_to_rgb(accent);
         if let Some(fp) = fill_pb.finish() {
             if let Some(shader) = LinearGradient::new(
@@ -2569,7 +3082,7 @@ impl OledRenderer {
                     anti_alias: true,
                     ..Default::default()
                 };
-                self.pixmap.fill_path(&fp, &paint, FillRule::Winding, Transform::identity(), None);
+                self.pixmap.fill_path(&fp, &paint, FillRule::Winding, xform, None);
             }
         }
         if let Some(lp) = line_pb.finish() {
@@ -2582,7 +3095,7 @@ impl OledRenderer {
                 line_cap: LineCap::Round,
                 ..Default::default()
             };
-            self.pixmap.stroke_path(&lp, &paint, &stroke, Transform::identity(), None);
+            self.pixmap.stroke_path(&lp, &paint, &stroke, xform, None);
         }
     }
 
@@ -2659,6 +3172,7 @@ impl OledRenderer {
         fill_pb.line_to(x + pad_x + plot_w, y + h - pad_y);
         fill_pb.close();
 
+        let xform = Transform::from_scale(self.scale, self.scale);
         if let Some(fill_path) = fill_pb.finish() {
             let [r, g, b] = color_to_rgb(accent);
             if let Some(shader) = LinearGradient::new(
@@ -2677,7 +3191,7 @@ impl OledRenderer {
                     ..Default::default()
                 };
                 self.pixmap
-                    .fill_path(&fill_path, &paint, FillRule::Winding, Transform::identity(), None);
+                    .fill_path(&fill_path, &paint, FillRule::Winding, xform, None);
             }
         }
         if let Some(line_path) = line_pb.finish() {
@@ -2691,7 +3205,7 @@ impl OledRenderer {
                 ..Default::default()
             };
             self.pixmap
-                .stroke_path(&line_path, &paint, &stroke, Transform::identity(), None);
+                .stroke_path(&line_path, &paint, &stroke, xform, None);
         }
     }
 
@@ -2729,7 +3243,7 @@ impl OledRenderer {
                 line_join: LineJoin::Round,
                 ..Default::default()
             };
-            self.pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            self.pixmap.stroke_path(&path, &paint, &stroke, Transform::from_scale(self.scale, self.scale), None);
         }
     }
 
@@ -2746,7 +3260,7 @@ impl OledRenderer {
                 line_cap: LineCap::Round,
                 ..Default::default()
             };
-            self.pixmap.stroke_path(&path, &paint, &stroke, Transform::identity(), None);
+            self.pixmap.stroke_path(&path, &paint, &stroke, Transform::from_scale(self.scale, self.scale), None);
         }
     }
 
@@ -2757,7 +3271,7 @@ impl OledRenderer {
             let mut paint = Paint::default();
             paint.set_color(color);
             paint.anti_alias = true;
-            self.pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+            self.pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::from_scale(self.scale, self.scale), None);
         }
     }
 
@@ -2775,10 +3289,11 @@ impl OledRenderer {
         let Some(path) = rounded_rect_path(x, y, w, h, r) else {
             return;
         };
+        let xform = Transform::from_scale(self.scale, self.scale);
         let mut paint = Paint::default();
         paint.set_color(fill_col);
         paint.anti_alias = true;
-        self.pixmap.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        self.pixmap.fill_path(&path, &paint, FillRule::Winding, xform, None);
 
         if let Some((b_col, b_w)) = border {
             let mut sp = Paint::default();
@@ -2788,7 +3303,7 @@ impl OledRenderer {
                 width: b_w,
                 ..Default::default()
             };
-            self.pixmap.stroke_path(&path, &sp, &stroke, Transform::identity(), None);
+            self.pixmap.stroke_path(&path, &sp, &stroke, xform, None);
         }
     }
 
@@ -2859,22 +3374,26 @@ impl OledRenderer {
     }
 
     fn draw_text(&mut self, text: &str, x: f32, y: f32, px: f32, bold: bool, rgb: [u8; 3]) {
+        let sc = self.scale;
+        let sx = x * sc;
+        let sy = y * sc;
+        let spx = (px * sc).max(1.0);
         let font = if bold { &self.font_bold } else { &self.font_regular };
-        let scaled = font.as_scaled(PxScale::from(px));
-        let baseline_y = y + scaled.ascent();
+        let scaled = font.as_scaled(PxScale::from(spx));
+        let baseline_y = sy + scaled.ascent();
 
         let pw = self.pixmap.width() as i32;
         let ph = self.pixmap.height() as i32;
         let data = self.pixmap.data_mut();
 
-        let mut caret_x = x;
+        let mut caret_x = sx;
         let mut prev = None;
         for ch in text.chars() {
             let gid = scaled.glyph_id(ch);
             if let Some(p) = prev {
                 caret_x += scaled.kern(p, gid);
             }
-            let glyph = gid.with_scale_and_position(PxScale::from(px), ab_glyph::point(caret_x, baseline_y));
+            let glyph = gid.with_scale_and_position(PxScale::from(spx), ab_glyph::point(caret_x, baseline_y));
             caret_x += scaled.h_advance(gid);
             prev = Some(gid);
 
@@ -2894,11 +3413,12 @@ impl OledRenderer {
                         return;
                     }
                     let idx = ((px_y * pw + px_x) as usize) * 4;
+                    let dst_a = data[idx + 3] as u32;
                     let inv = 255 - a;
-                    data[idx] = ((rgb[0] as u32 * a + data[idx] as u32 * inv) / 255) as u8;
-                    data[idx + 1] = ((rgb[1] as u32 * a + data[idx + 1] as u32 * inv) / 255) as u8;
-                    data[idx + 2] = ((rgb[2] as u32 * a + data[idx + 2] as u32 * inv) / 255) as u8;
-                    data[idx + 3] = 255;
+                    data[idx] = ((rgb[0] as u32 * a + data[idx] as u32 * inv + 127) / 255).min(255) as u8;
+                    data[idx + 1] = ((rgb[1] as u32 * a + data[idx + 1] as u32 * inv + 127) / 255).min(255) as u8;
+                    data[idx + 2] = ((rgb[2] as u32 * a + data[idx + 2] as u32 * inv + 127) / 255).min(255) as u8;
+                    data[idx + 3] = (a + (dst_a * inv + 127) / 255).min(255) as u8;
                 });
             }
         }
@@ -2946,7 +3466,8 @@ fn format_fps_display(s: &TelemetrySnapshot) -> (String, &'static str, String, [
     } else if let Some(hz) = s.main_display_hz {
         let tag = match (s.fps_1pct_low, s.frametime_ms) {
             (Some(l), Some(ms)) if l >= 0.5 => format!("1%L {:.0} · {:.1}ms", l, ms),
-            _ => "MONITOR 2K".to_string(),
+            _ if !s.main_display_tag.is_empty() => s.main_display_tag.clone(),
+            _ => "MONITOR".to_string(),
         };
         (format!("{}", hz), "Hz", tag, [248, 252, 255])
     } else {

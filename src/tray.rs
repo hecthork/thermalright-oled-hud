@@ -28,6 +28,9 @@ const ID_HUD_2: usize = 82;
 const ID_HUD_3: usize = 83;
 const ID_HUD_4: usize = 84;
 const ID_HUD_5: usize = 85;
+const ID_HUD_6: usize = 86;
+const ID_HUD_HIDE_MAX: usize = 87;
+const ID_HUD_RESTORE: usize = 88;
 
 const ID_CAROUSEL_OFF: usize = 90;
 const ID_CAROUSEL_15: usize = 91;
@@ -86,6 +89,8 @@ static mut GLOBAL_STOP: Option<Arc<AtomicBool>> = None;
 
 // Tracks Windows Console Display State (0 = Monitor Off, 1/2 = Monitor On/Dimmed)
 static CONSOLE_DISPLAY_OFF: AtomicBool = AtomicBool::new(false);
+static SAVED_OLED_BEFORE_MAX: std::sync::OnceLock<Mutex<Option<(String, String)>>> =
+    std::sync::OnceLock::new();
 
 const HOTKEY_ID_PREV_CAM: i32 = 0x4F01;
 const HOTKEY_ID_NEXT_CAM: i32 = 0x4F02;
@@ -310,41 +315,52 @@ unsafe fn show_context_menu(hwnd: HWND) {
 
     let _ = AppendMenuW(menu, MF_SEPARATOR, 0, null());
 
-    // Submenu 0: Interchangeable HUD Designs (HUD 4 Tactical Cockpit featured first!)
+    // Submenu 0: 6 Interchangeable HUD Designs (HUD 1 Principal Visor Central + HUDs 2..6 Complete Translucent Glass!)
     let hud_menu = CreatePopupMenu();
     if !hud_menu.is_null() {
         for (id, key, label) in [
             (
                 ID_HUD_4,
                 "hud4",
-                "HUD 4: Visor Táctico Central - Video/Cámara (Recomendado)",
+                "HUD 1: Visor Táctico Central — Espacio Libre Fondo (Principal)",
             ),
             (
                 ID_HUD_1,
                 "hud1",
-                "HUD 1: Industrial Naranja & Gráficas Radiales",
+                "HUD 2: Industrial Naranja & Gráficas Radiales (Traslúcido)",
             ),
             (
                 ID_HUD_2,
                 "hud2",
-                "HUD 2: Técnico Blueprint (3 Columnas)",
+                "HUD 3: Técnico Blueprint 3 Columnas (Traslúcido)",
             ),
             (
                 ID_HUD_3,
                 "hud3",
-                "HUD 3: Cyber Matrix Neón (Cyan / Magenta)",
+                "HUD 4: Cyber Matrix Neón Cyan/Magenta (Traslúcido)",
             ),
             (
                 ID_HUD_5,
                 "hud5",
-                "HUD 5: Barra Inferior Compacta",
+                "HUD 5: Panorámico Completo Traslúcido",
+            ),
+            (
+                ID_HUD_6,
+                "hud6",
+                "HUD 6: Ergonomía Humana Pro ★ (Comparativa Simétrica Traslúcida)",
             ),
         ] {
             let flags = MF_STRING | if st.config.hud_style == key { MF_CHECKED } else { 0 };
             let w = to_wide(label);
             let _ = AppendMenuW(hud_menu, flags, id, w.as_ptr());
         }
-        let w_hud_root = to_wide("Diseño de HUD Intercambiable");
+        let _ = AppendMenuW(hud_menu, MF_SEPARATOR, 0, null());
+        let w_hide = to_wide("🗖 Ocultar HUD y Maximizar Fondo Proporcional (Ctrl+Alt+Flecha Arriba)");
+        let w_rest = to_wide("🗗 Restaurar HUD y Estado Anterior (Ctrl+Alt+Flecha Abajo)");
+        let _ = AppendMenuW(hud_menu, MF_STRING, ID_HUD_HIDE_MAX, w_hide.as_ptr());
+        let _ = AppendMenuW(hud_menu, MF_STRING, ID_HUD_RESTORE, w_rest.as_ptr());
+
+        let w_hud_root = to_wide("Diseño de HUD Intercambiable (HUD 1 a HUD 6)");
         let _ = AppendMenuW(menu, MF_POPUP, hud_menu as usize, w_hud_root.as_ptr());
     }
 
@@ -733,12 +749,13 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
         ID_ASPECT_FIT => st.config.video_aspect = "fit".to_string(),
         ID_ASPECT_FILL => st.config.video_aspect = "fill".to_string(),
         ID_ASPECT_STRETCH => st.config.video_aspect = "stretch".to_string(),
-        ID_HUD_1 | ID_HUD_2 | ID_HUD_3 | ID_HUD_4 | ID_HUD_5 => {
+        ID_HUD_1 | ID_HUD_2 | ID_HUD_3 | ID_HUD_4 | ID_HUD_5 | ID_HUD_6 => {
             st.config.hud_style = match cmd {
                 ID_HUD_1 => "hud1",
                 ID_HUD_2 => "hud2",
                 ID_HUD_3 => "hud3",
                 ID_HUD_5 => "hud5",
+                ID_HUD_6 => "hud6",
                 _ => "hud4",
             }
             .to_string();
@@ -749,6 +766,12 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
                 "video" => st.config.mode = "video_hud".to_string(),
                 _ => {}
             }
+        }
+        ID_HUD_HIDE_MAX => {
+            let _ = apply_oled_hud_maximize_toggle(&mut st.config, true);
+        }
+        ID_HUD_RESTORE => {
+            let _ = apply_oled_hud_maximize_toggle(&mut st.config, false);
         }
         ID_TOGGLE_HOLE_MASK => st.config.hide_camera_hole = !st.config.hide_camera_hole,
         ID_TOGGLE_CAM_AUDIO => st.config.camera_audio = !st.config.camera_audio,
@@ -992,11 +1015,73 @@ pub fn cycle_camera_step(cfg: &mut AppConfig, cameras: &[CameraChannel], step: i
     true
 }
 
+fn apply_oled_hud_maximize_toggle(cfg: &mut AppConfig, hide_hud: bool) -> bool {
+    let slot = SAVED_OLED_BEFORE_MAX.get_or_init(|| Mutex::new(None));
+    if hide_hud {
+        let target_no_hud = match cfg.mode.as_str() {
+            "camera_hud" | "camera" => Some("camera"),
+            "rtsp_hud" | "rtsp" => Some("rtsp"),
+            "video_hud" | "video" => Some("video"),
+            _ => None,
+        };
+        let Some(new_mode) = target_no_hud else {
+            return false;
+        };
+        if let Ok(mut g) = slot.lock() {
+            if g.is_none() {
+                let restore_mode = match cfg.mode.as_str() {
+                    "camera" => "camera_hud".to_string(),
+                    "rtsp" => "rtsp_hud".to_string(),
+                    "video" => "video_hud".to_string(),
+                    other => other.to_string(),
+                };
+                *g = Some((restore_mode, cfg.video_aspect.clone()));
+            }
+        }
+        cfg.mode = new_mode.to_string();
+        cfg.video_aspect = "fit".to_string();
+        true
+    } else {
+        let saved = slot.lock().ok().and_then(|mut g| g.take());
+        if let Some((prev_mode, prev_aspect)) = saved {
+            cfg.mode = prev_mode;
+            cfg.video_aspect = prev_aspect;
+            true
+        } else {
+            let next_m = match cfg.mode.as_str() {
+                "camera" => Some("camera_hud"),
+                "rtsp" => Some("rtsp_hud"),
+                "video" => Some("video_hud"),
+                _ => None,
+            };
+            if let Some(m) = next_m {
+                cfg.mode = m.to_string();
+                true
+            } else {
+                false
+            }
+        }
+    }
+}
+
 unsafe fn step_camera_from_global(step: i32) {
     let Some(state_arc) = (*std::ptr::addr_of!(GLOBAL_STATE)).as_ref() else {
         return;
     };
     if let Ok(mut st) = state_arc.lock() {
+        if step == 10 || step == -10 {
+            // Ctrl+Alt+Up (hide HUD & maximize proportional background) / Ctrl+Alt+Down (restore HUD)
+            if st.config.mode == "dashboard"
+                && crate::pc_audio::is_named_mutex_present("Global\\ModoSmartphoneHud_PC_Controller")
+            {
+                return;
+            }
+            if apply_oled_hud_maximize_toggle(&mut st.config, step == 10) {
+                st.config.save();
+                crate::notify_immediate_camera_switch();
+            }
+            return;
+        }
         // If OLED is currently in Dashboard (HUD Only) or Local Video AND Modo Smartphone is open,
         // let Ctrl+Alt+Flecha control Modo Smartphone without pulling OLED back into Dahua P2P!
         if !st.config.is_camera_mode()

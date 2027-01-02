@@ -19,16 +19,18 @@ pub enum AspectMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HudStyle {
-    /// Ref 1: Industrial Naranja con anillos radiales y gráficas de rejilla
+    /// Diseño 2 (hud1): Industrial Naranja con anillos radiales y gráficas de rejilla
     Hud1Orange,
-    /// Ref 2: Técnico Blueprint de 3 columnas con barras LED segmentadas
+    /// Diseño 3 (hud2): Técnico Blueprint de 3 columnas con barras LED segmentadas
     Hud2Blueprint,
-    /// Ref 3: Cyber Matrix Neón (Cyan / Magenta) con analizador de red
+    /// Diseño 4 (hud3): Cyber Matrix Neón (Cyan / Magenta) con analizador de red
     Hud3CyberMatrix,
-    /// Ref 4 (Principal): Visor Táctico Central con espacio libre en el centro para Cámara/Video
+    /// Diseño 1 Principal (hud4): Visor Táctico Central con espacio libre en el centro para Cámara/Video
     Hud4Cockpit,
-    /// Barra inferior compacta minimalista
+    /// Diseño 5 (hud5): Panorámico / Barra Superior + Inferior traslúcida completa
     Hud5MinimalBar,
+    /// Diseño 6 (hud6): Ergonomía Humana Pro (Comparativa simétrica CPU/GPU + Telemetría completa traslúcida)
+    Hud6HumanPro,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -306,10 +308,11 @@ impl AppConfig {
             _ => "dashboard".to_string(),
         };
         self.hud_style = match self.hud_style.trim().to_ascii_lowercase().as_str() {
-            "hud1" | "1" | "orange" => "hud1".to_string(),
-            "hud2" | "2" | "blueprint" => "hud2".to_string(),
-            "hud3" | "3" | "cyber" | "matrix" => "hud3".to_string(),
-            "hud5" | "5" | "bar" | "minimal" => "hud5".to_string(),
+            "hud1" | "orange" => "hud1".to_string(),
+            "hud2" | "blueprint" => "hud2".to_string(),
+            "hud3" | "cyber" | "matrix" => "hud3".to_string(),
+            "hud5" | "bar" | "minimal" => "hud5".to_string(),
+            "hud6" | "6" | "human" | "pro" => "hud6".to_string(),
             _ => "hud4".to_string(),
         };
         self.rtsp_cameras.retain(|c| !c.url.trim().is_empty());
@@ -545,6 +548,7 @@ impl AppConfig {
             "hud2" => HudStyle::Hud2Blueprint,
             "hud3" => HudStyle::Hud3CyberMatrix,
             "hud5" => HudStyle::Hud5MinimalBar,
+            "hud6" => HudStyle::Hud6HumanPro,
             _ => HudStyle::Hud4Cockpit,
         }
     }

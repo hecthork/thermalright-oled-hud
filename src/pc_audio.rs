@@ -44,20 +44,24 @@ extern "system" {
 
 static HOOK_LEFT_LATCH: AtomicBool = AtomicBool::new(false);
 static HOOK_RIGHT_LATCH: AtomicBool = AtomicBool::new(false);
+static HOOK_UP_LATCH: AtomicBool = AtomicBool::new(false);
+static HOOK_DOWN_LATCH: AtomicBool = AtomicBool::new(false);
 static HOOK_CALLBACK: OnceLock<Arc<dyn Fn(i32) + Send + Sync + 'static>> = OnceLock::new();
 
 unsafe extern "system" fn ctrl_alt_arrow_ll_proc(n_code: i32, w_param: usize, l_param: isize) -> isize {
     if n_code >= 0 && l_param != 0 {
         let kb = &*(l_param as *const KBDLLHOOKSTRUCT);
         let vk = kb.vkCode;
-        if vk == VK_LEFT || vk == VK_RIGHT {
+        if vk == VK_LEFT || vk == VK_RIGHT || vk == VK_UP || vk == VK_DOWN {
             let is_up = w_param == WM_KEYUP || w_param == WM_SYSKEYUP;
             let is_down = w_param == WM_KEYDOWN as usize || w_param == WM_SYSKEYDOWN as usize;
             if is_up {
-                if vk == VK_LEFT {
-                    HOOK_LEFT_LATCH.store(false, Ordering::Relaxed);
-                } else {
-                    HOOK_RIGHT_LATCH.store(false, Ordering::Relaxed);
+                match vk {
+                    VK_LEFT => HOOK_LEFT_LATCH.store(false, Ordering::Relaxed),
+                    VK_RIGHT => HOOK_RIGHT_LATCH.store(false, Ordering::Relaxed),
+                    VK_UP => HOOK_UP_LATCH.store(false, Ordering::Relaxed),
+                    VK_DOWN => HOOK_DOWN_LATCH.store(false, Ordering::Relaxed),
+                    _ => {}
                 }
             } else if is_down {
                 let ctrl = (GetAsyncKeyState(VK_CONTROL) as u16 & 0x8000) != 0;
@@ -66,16 +70,16 @@ unsafe extern "system" fn ctrl_alt_arrow_ll_proc(n_code: i32, w_param: usize, l_
                 let win = (GetAsyncKeyState(VK_LWIN_KEY) as u16 & 0x8000) != 0
                     || (GetAsyncKeyState(VK_RWIN_KEY) as u16 & 0x8000) != 0;
                 if ctrl && alt && !shift && !win {
-                    let already = if vk == VK_LEFT {
-                        HOOK_LEFT_LATCH.swap(true, Ordering::SeqCst)
-                    } else {
-                        HOOK_RIGHT_LATCH.swap(true, Ordering::SeqCst)
+                    let (already, code) = match vk {
+                        VK_LEFT => (HOOK_LEFT_LATCH.swap(true, Ordering::SeqCst), -1),
+                        VK_RIGHT => (HOOK_RIGHT_LATCH.swap(true, Ordering::SeqCst), 1),
+                        VK_UP => (HOOK_UP_LATCH.swap(true, Ordering::SeqCst), 10),
+                        _ => (HOOK_DOWN_LATCH.swap(true, Ordering::SeqCst), -10),
                     };
                     if !already {
-                        let step = if vk == VK_LEFT { -1 } else { 1 };
                         if let Some(cb) = HOOK_CALLBACK.get() {
                             let cb_clone = Arc::clone(cb);
-                            thread::spawn(move || cb_clone(step));
+                            thread::spawn(move || cb_clone(code));
                         }
                     }
                 }

@@ -1215,37 +1215,60 @@ fn compute_oled_mosaic_viewport(
         return (0, 0, canvas_w, canvas_h);
     }
     if canvas_w < canvas_h {
-        return (0, 42, canvas_w, canvas_h.saturating_sub(308).max(120));
+        return (0, 0, canvas_w, canvas_h);
     }
     match hud_style {
         HudStyle::Hud4Cockpit => {
-            let wing_w = if hide_hole { 298u32 } else { 315u32 };
-            let left_x = if hide_hole { 76u32 } else { 3u32 };
+            // ONLY Principal HUD 1 ("hud4" Visor Central) frames mosaics inside its open central window
+            // (scaled proportionally for any OLED resolution!); HUDs 2..6 overlay translucent glass over full screen.
+            let u = (canvas_w as f32 / 1600.0).min(canvas_h as f32 / 720.0).max(0.2);
+            let wing_w = ((if hide_hole { 298.0 } else { 315.0 }) * u).round() as u32;
+            let left_x = ((if hide_hole { 76.0 } else { 3.0 }) * u).round() as u32;
             let vp_x = left_x + wing_w + 4;
-            let right_edge = canvas_w.saturating_sub(3 + wing_w + 4);
-            let vp_y = 85u32;
-            let bot_edge = canvas_h.saturating_sub(123);
+            let right_edge = canvas_w.saturating_sub(((3.0 * u).round() as u32) + wing_w + 4);
+            let vp_y = (85.0 * u).round() as u32;
+            let bot_edge = canvas_h.saturating_sub((123.0 * u).round() as u32);
             (
                 vp_x,
                 vp_y,
-                right_edge.saturating_sub(vp_x).max(160),
-                bot_edge.saturating_sub(vp_y).max(120),
-            )
-        }
-        HudStyle::Hud5MinimalBar => {
-            let x0 = if hide_hole { 76 } else { 0 };
-            (
-                x0,
-                0,
-                canvas_w.saturating_sub(x0).max(120),
-                canvas_h.saturating_sub(100).max(120),
+                right_edge.saturating_sub(vp_x).max(120),
+                bot_edge.saturating_sub(vp_y).max(90),
             )
         }
         _ => {
-            let x0 = if hide_hole { 76 } else { 0 };
+            let x0 = if hide_hole && canvas_w == 1600 && canvas_h == 720 { 76 } else { 0 };
             (x0, 0, canvas_w.saturating_sub(x0).max(120), canvas_h)
         }
     }
+}
+
+fn choose_optimal_oled_grid(vis_count: usize, vp_w: u32, vp_h: u32) -> (u32, u32) {
+    if vis_count <= 1 {
+        return (1, 1);
+    }
+    let candidates: &[(u32, u32)] = match vis_count {
+        2 => &[(2, 1), (1, 2)],
+        3 | 4 => &[(2, 2), (4, 1), (1, 4)],
+        5 | 6 => &[(3, 2), (2, 3), (6, 1)],
+        _ => &[(4, 2), (2, 4), (3, 3)],
+    };
+    let cam_ar = 1.55f32; // Balanced reference between D1 (1.47) and HD 16:9 (1.78)
+    let mut best = candidates[0];
+    let mut best_score = -1.0f32;
+    for &(cols, rows) in candidates {
+        let cw = (vp_w as f32 / cols as f32).max(16.0);
+        let ch = (vp_h as f32 / rows as f32).max(16.0);
+        let fit_w = cw.min(ch * cam_ar);
+        let fit_h = fit_w / cam_ar;
+        let empty = (cols * rows).saturating_sub(vis_count as u32);
+        let bonus = if empty == 0 { 1.06 } else { 1.0 };
+        let score = fit_w * fit_h * bonus;
+        if score > best_score {
+            best_score = score;
+            best = (cols, rows);
+        }
+    }
+    best
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1266,6 +1289,12 @@ fn update_and_composite_oled_mosaic(
     rtsp_audio_mon: &mut RtspPcAudioMonitor,
 ) -> u64 {
     let vis_count = vis_ids.len().max(1);
+    // Multi-camera mosaics NEVER deform/stretch cameras; always preserve native aspect ratio!
+    let eff_aspect = if vis_count > 1 && aspect == AspectMode::Stretch {
+        AspectMode::Fit
+    } else {
+        aspect
+    };
     let (vp_x, vp_y, vp_w, vp_h) = compute_oled_mosaic_viewport(
         canvas_w,
         canvas_h,
@@ -1274,35 +1303,24 @@ fn update_and_composite_oled_mosaic(
         cfg.hide_camera_hole,
     );
 
-    let (cols, rows): (u32, u32) = match vis_count {
-        0 | 1 => (1, 1),
-        2 => {
-            if vp_w >= vp_h {
-                (2, 1)
-            } else {
-                (1, 2)
-            }
-        }
-        3 | 4 => (2, 2),
-        5 | 6 => {
-            if vp_w >= vp_h {
-                (3, 2)
-            } else {
-                (2, 3)
-            }
-        }
-        _ => {
-            if vp_w >= vp_h {
-                (4, 2)
-            } else {
-                (2, 4)
-            }
-        }
-    };
+    let (cols, rows) = choose_optimal_oled_grid(vis_count, vp_w, vp_h);
 
     let gap = 3u32;
-    let base_cell_w = (vp_w.saturating_sub(gap * cols.saturating_sub(1)) / cols).max(32);
-    let base_cell_h = (vp_h.saturating_sub(gap * rows.saturating_sub(1)) / rows).max(32);
+    let max_cell_w = (vp_w.saturating_sub(gap * cols.saturating_sub(1)) / cols).max(32);
+    let max_cell_h = (vp_h.saturating_sub(gap * rows.saturating_sub(1)) / rows).max(32);
+    // Tight centered block packing in Fit mode so 8 cameras don't leave huge empty gaps between rows
+    let (base_cell_w, base_cell_h) = if vis_count > 1 && eff_aspect == AspectMode::Fit {
+        let cam_ar = 1.55f32;
+        let fw = ((max_cell_h as f32 * cam_ar).round() as u32).clamp(32, max_cell_w);
+        let fh = ((max_cell_w as f32 / cam_ar).round() as u32).clamp(32, max_cell_h);
+        (fw.min(max_cell_w), fh.min(max_cell_h))
+    } else {
+        (max_cell_w, max_cell_h)
+    };
+    let block_w = cols * base_cell_w + gap * cols.saturating_sub(1);
+    let block_h = rows * base_cell_h + gap * rows.saturating_sub(1);
+    let start_x = vp_x + vp_w.saturating_sub(block_w) / 2;
+    let start_y = vp_y + vp_h.saturating_sub(block_h) / 2;
     let tile_fps = stream_fps.clamp(8, 15);
 
     // Precompute exact cell rectangles `(cx, cy, cw, ch)` for each visible slot
@@ -1310,18 +1328,10 @@ fn update_and_composite_oled_mosaic(
     for idx in 0..vis_ids.len() {
         let r = (idx as u32) / cols;
         let c = (idx as u32) % cols;
-        let cx = vp_x + c * (base_cell_w + gap);
-        let cy = vp_y + r * (base_cell_h + gap);
-        let cw = if c + 1 == cols {
-            (vp_x + vp_w).saturating_sub(cx).max(32)
-        } else {
-            base_cell_w
-        };
-        let ch = if r + 1 == rows {
-            (vp_y + vp_h).saturating_sub(cy).max(32)
-        } else {
-            base_cell_h
-        };
+        let cx = start_x + c * (base_cell_w + gap);
+        let cy = start_y + r * (base_cell_h + gap);
+        let cw = base_cell_w;
+        let ch = base_cell_h;
         cell_rects.push((cx, cy, cw, ch));
     }
 
@@ -1334,7 +1344,7 @@ fn update_and_composite_oled_mosaic(
         };
         let (_, _, exp_w, exp_h) = cell_rects[pos];
         let stalled = vs.is_stalled();
-        if vs.width != exp_w || vs.height != exp_h || vs.aspect_mode != aspect || stalled {
+        if vs.width != exp_w || vs.height != exp_h || vs.aspect_mode != eff_aspect || stalled {
             if stalled {
                 mosaic_retry_at.insert(cid.clone(), Instant::now() + Duration::from_millis(2800));
             }
@@ -1368,7 +1378,7 @@ fn update_and_composite_oled_mosaic(
                 tile_fps,
                 false,
                 true,
-                aspect,
+                eff_aspect,
             ) {
                 vs.set_audio_enabled(idx == 0 && cfg.camera_audio);
                 log_line(&format!(
@@ -1779,6 +1789,8 @@ fn run_test_all_huds(out_dir: &str) -> i32 {
         let _ = pm4v.save_png(base_dir.join("hud4_video_preview.png"));
         let pm5v = renderer.render_video_hud(rgba, &snap, w, h, cfg.hide_camera_hole, Some(badge), HudStyle::Hud5MinimalBar);
         let _ = pm5v.save_png(base_dir.join("hud5_video_preview.png"));
+        let pm6v = renderer.render_video_hud(rgba, &snap, w, h, cfg.hide_camera_hole, Some(badge), HudStyle::Hud6HumanPro);
+        let _ = pm6v.save_png(base_dir.join("hud6_video_preview.png"));
     }
 
     for (style, fname) in [
@@ -1786,6 +1798,8 @@ fn run_test_all_huds(out_dir: &str) -> i32 {
         (HudStyle::Hud1Orange, "hud1_preview.png"),
         (HudStyle::Hud2Blueprint, "hud2_preview.png"),
         (HudStyle::Hud3CyberMatrix, "hud3_preview.png"),
+        (HudStyle::Hud5MinimalBar, "hud5_preview.png"),
+        (HudStyle::Hud6HumanPro, "hud6_preview.png"),
     ] {
         let pm = renderer.render(&snap, w, h, false, style);
         let _ = pm.save_png(base_dir.join(fname));

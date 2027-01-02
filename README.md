@@ -10,11 +10,11 @@
 [![SSD Wear](https://img.shields.io/badge/Disk%20Writes-0%20Bytes%2Fsec-00ffa8?style=for-the-badge)](#2-key-benefits--comparison-vs-official-trcc--alternatives)
 [![License](https://img.shields.io/badge/License-MIT-ffd434?style=for-the-badge)](LICENSE)
 
-[**⬇ Download Windows Installer (`v1.2.0 .exe`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.2.0.exe) · [**📦 Download Portable (`v1.2.0 .zip`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.2.0.zip) · [**📖 Screen Anatomy Guide (`①`–`⑫`)**](#4-complete-screen-anatomy--hardware-sensors-used--to-)
+[**⬇ Download Windows Installer (`v1.3.0 .exe`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.3.0.exe) · [**📦 Download Portable (`v1.3.0 .zip`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.3.0.zip) · [**📖 Screen Anatomy Guide (`①`–`⑫`)**](#4-complete-screen-anatomy--hardware-sensors-used--to-)
 
-![Animated Live Demo: Loop Videos, 3D Gaming FPS + 1% Low, RTSP Streams & 5 Interchangeable HUDs](assets/thermalright_oled_demo.gif)
+![Animated Live Demo: Loop Videos, 3D Gaming FPS + 1% Low, RTSP Streams & 6 Interchangeable HUDs](assets/thermalright_oled_demo.gif)
 
-*Live capture rendered directly by the engine: seamless 60fps loop video wallpaper, automatic Desktop `240 Hz` → Gold `3D Game FPS + Frametime + 10s 1% Low` switching, `20:9` full-bleed widescreen dock, and instant switching across all 5 HUD layouts.*
+*Live capture rendered directly by the engine: seamless 60fps loop video wallpaper, automatic Desktop `Hz` → Gold `3D Game FPS + Frametime + 10s 1% Low` switching, universal hardware auto-detection, and instant switching across all 6 complete HUD layouts (plus `Ctrl+Alt+Up/Down` instant HUD hide/restore).*
 
 </div>
 
@@ -32,7 +32,7 @@
 3. [Infinite-Loop Videos, Animated Wallpapers & GIFs (`video_hud` & `video`)](#3-infinite-loop-videos-animated-wallpapers--gifs-video_hud--video)
 4. [Complete Screen Anatomy & Hardware Sensors Used (`①` to `⑫`)](#4-complete-screen-anatomy--hardware-sensors-used--to-)
 5. [Intelligent Hardware Diagnostics & Alert System (`STATES`)](#5-intelligent-hardware-diagnostics--alert-system-states)
-6. [The 5 Interchangeable HUD Designs](#6-the-5-interchangeable-hud-designs)
+6. [The 6 Interchangeable Complete HUD Designs (`HUD 1` Open-Center + `HUDs 2–6` Smoked-Glass)](#6-the-6-interchangeable-complete-hud-designs-hud-1-open-center--huds-26-smoked-glass)
 7. [Live IP Security Cameras (`RTSP`) & Remote `Dahua P2P` NVRs](#7-live-ip-security-cameras-rtsp--remote-dahua-p2p-nvrs)
 8. [OLED Lifespan Protection, Global Hotkeys & Extra Controls](#8-oled-lifespan-protection-global-hotkeys--extra-controls)
 9. [System Tray Interactive Context Menu](#9-system-tray-interactive-context-menu)
@@ -62,7 +62,7 @@ Although the Wonder Vision panel uses a high-grade `2400×1080` 60 Hz AMOLED scr
 | **Continuous SSD / NVMe Disk Writes** | **`0 Bytes/sec` (100% in RAM)** | Writes temp files / logs to disk | Varies by plugin / logging |
 | **100% Active Panel Coverage (`1600×720`)** | **Yes — Full edge-to-edge + discreet sculpted `#000000` punch-hole cove** | Crops resolution to hide left punch-hole, wasting screen area | Manual positioning required |
 | **Anti-Cheat-Safe Live 3D `FPS` + `1% Low (10s)` + `Frametime`** | **Yes — Direct Windows Kernel ETW (`DXGI / D3D9`) + Desktop `DWM`** | Not supported / unreliable | Requires RTSS DLL hooks into games |
-| **Multi-Diode NVIDIA GPU Temperatures** | **Side-by-side `CORE` + `VRAM GDDR` + `HOTSPOT` (`nvml` + `nvapi`)** | Single GPU temp only | Requires external sensor software |
+| **Multi-Vendor GPU & Universal Hardware Auto-Detection** | **Universal `DXGI` (`NVIDIA / AMD / Intel` GPUs + real VRAM) + `NVML/NVAPI` + `AMD ADL` + `SMBIOS` DDR4/DDR5 + `[C:]` Drive Letters & Monitor Tags** | Basic / generic labels | Requires external sensor software |
 | **Direct Motherboard Voltages & CPU Watts** | **Direct `PawnIO` (`NCT6798D` ATX/CMOS rails + Intel RAPL `MSR`)** | Partial / missing rails | Requires HWiNFO64 Pro / AIDA64 |
 | **Infinite-Loop Videos & Animated GIFs** | **GPU-decoded (`CUDA NVDEC` / `D3D11VA`) + adaptive SRAM guard (no disconnects)** | Prone to USB disconnects on high-res 60fps videos | Limited / high CPU load |
 | **Live IP Cameras (`RTSP` & `Dahua P2P`)** | **Built-in (`x1/x2/x4/x6/x8` live CCTV mosaic, Camera `#1` PC speaker audio, `< 20 ms` Sub-Stream RAM preload, on-demand P2P closure)** | Not supported | Not supported |
@@ -177,24 +177,36 @@ Audited every `500 ms` across all 5 HUDs:
 
 ---
 
-## 6. The 5 Interchangeable HUD Designs
+## 6. The 6 Interchangeable Complete HUD Designs (`HUD 1` Open-Center + `HUDs 2–6` Smoked-Glass)
 
-Switch instantly from the System Tray menu (`Interchangeable HUD Design`) or set `hud_style` in `config.toml`:
+Switch instantly from the System Tray menu (`Interchangeable HUD Design`) or set `hud_style` in `config.toml`.
+Every single HUD (`HUD 1` through `HUD 6`) displays the **exact same complete telemetry dataset** (`CPU Temp/%/Watts/GHz/Vcore`, `GPU Multi-Diode Temps/%/Watts/VRAM`, `RAM GB + DDR Spec`, `Display Hz / 3D FPS + 10s 1% Low + Frametime ms`, `Network DATA IN/OUT`, `All 4 Drives with [C:] Letters, Temps & R/W`, `CPU/CHA/GPU Fan PWM %`, `Motherboard ATX/CMOS Voltages`, and `STATES` Hardware Health Alert Box):
 
-### `hud4` — Tactical Open-Center Cockpit *(Default — Ideal for Loop Videos & Live Cameras)*
-![HUD 4 Pure Black OLED Mode](assets/hud4_preview.png)
+- **`HUD 1` (`"hud4"` — Central Visor / Principal Open-Center Cockpit):** The **only** HUD engineered with an unobstructed central viewport specifically framed for live IP cameras, `x2/x4/x6/x8` mosaics, loop videos, and GIFs.
+- **`HUDs 2–6` (`"hud1"`, `"hud2"`, `"hud3"`, `"hud5"`, `"hud6"`):** Engineered to present large, ultra-organized telemetry across the full canvas while automatically switching their card surfaces to **smoked-glass translucency (`~58%` alpha)** whenever a background video, GIF, or live camera/mosaic is playing behind them!
 
-### `hud1` — Industrial Orange & Radial Gauges
-![HUD 1 Industrial Orange](assets/hud1_preview.png)
+### `HUD 1` (`hud4`) — Central Visor: Tactical Open-Center Cockpit *(Default)*
+![HUD 1 Central Visor Pure Black OLED Mode](assets/hud4_preview.png)
 
-### `hud2` — Technical Blueprint (3-Column Architecture)
-![HUD 2 Technical Blueprint](assets/hud2_preview.png)
+### `HUD 6` (`hud6`) — Human Pro ★ *(NEW in `v1.3.0` — Cognitive-Ergonomics & Symmetrical Sightlines)*
+Designed around human visual ergonomics (`< 0.2 s` peripheral glance time):
+- **Top Eye-Entry Horizon:** Peripheral-left `STATES` health pill + ATX/CMOS voltages, dead-center hero `FPS / Hz` + `Frametime ms` + `1% Low`, and right-side `CPU / CHA / GPU` cooling PWM triad.
+- **Twin Symmetrical `CPU` & `GPU` Silicon Pillars:** Identical horizontal sightlines (`Temp °C` | `Load %` | `Power W` + full-width load waveforms) so your eyes compare CPU vs. GPU load, temperature, and wattage instantaneously.
+- **Bottom Infrastructure Trio:** Combined `System RAM (DDR spec) + GPU VRAM` card, live `Network DATA IN / OUT` dual-sparkline module, and a `2×2` matrix of all `4 Physical Drives` (`[C:]`, `[D:]`, capacity, temp, and live R/W).
 
-### `hud3` — Cyber Matrix Neon (Cyan & Magenta)
-![HUD 3 Cyber Matrix](assets/hud3_preview.png)
+![HUD 6 Human Pro Ergonomic Design](assets/hud6_preview.png)
 
-### `hud5` — Minimal Bottom Dock Bar *(Maximum Screen Area for Loop Wallpapers & Cameras)*
-![HUD 5 Minimal Bottom Bar](assets/hud5_preview.png)
+### `HUD 2` (`hud1`) — Industrial Radial Gauges *(Complete Telemetry + Smoked-Glass Ready)*
+![HUD 2 Industrial Radial](assets/hud1_preview.png)
+
+### `HUD 3` (`hud2`) — Technical Blueprint 3-Column *(Complete Telemetry + Smoked-Glass Ready)*
+![HUD 3 Technical Blueprint](assets/hud2_preview.png)
+
+### `HUD 4` (`hud3`) — Cyber Matrix Neon *(Complete Telemetry + Smoked-Glass Ready)*
+![HUD 4 Cyber Matrix](assets/hud3_preview.png)
+
+### `HUD 5` (`hud5`) — Panoramic Top & Bottom Decks *(Complete Telemetry + Wide Center Strip)*
+![HUD 5 Panoramic Decks](assets/hud5_preview.png)
 
 ---
 
@@ -245,6 +257,13 @@ Open **`⚡ Configure Camera Order & Preload (Ctrl+Alt+◄/►)...`** directly f
 
 ## 8. OLED Lifespan Protection, Global Hotkeys & Extra Controls
 
+- **Global Hotkeys (`Ctrl + Alt + Arrows` — Works Inside Fullscreen Games):**
+  - **`Ctrl + Alt + Left / Right Arrow`:** Instantly steps backward/forward through your custom camera sequence (or shifts the active `x2 / x4 / x6 / x8` mosaic & Slot `#1` audio channel).
+  - **`Ctrl + Alt + Up Arrow` *(NEW in `v1.3.0`)*:** **Hides the HUD and maximizes the active background** (IP cameras, `x2/x4/x6/x8` mosaic, loop video, or GIF) to occupy the maximum possible screen area **with 0% aspect-ratio distortion** — automatically computing the optimal aspect-preserving `cols × rows` packing for up to 8 simultaneous cameras with zero stretching.
+  - **`Ctrl + Alt + Down Arrow` *(NEW in `v1.3.0`)*:** **Restores the HUD** and returns immediately to your exact previous HUD + aspect state.
+- **Universal Multi-PC Hardware & Multi-Display Resolution Support *(NEW in `v1.3.0`)*:**
+  - Automatically detects and displays real hardware names & specs on any PC: **any GPU** (`NVIDIA GeForce`, `AMD Radeon` via `atiadlxx.dll`, `Intel Arc / Iris / UHD` via `DXGI` `IDXGIAdapter3` with real dedicated VRAM size & live usage), **any CPU** (`Intel Core`, `Core Ultra`, `AMD Ryzen`, `Threadripper` + live Win32 `CallNtPowerInformation` boost `GHz`), **real RAM spec** (`SMBIOS Type 17` generation & MT/s speed such as `DDR4-3200` or `DDR5-6000`), **real physical drives** (`PhysicalDrive0..15` mapped to mounted volume letters `[C:]`, `[D:]` + exact capacity `1TB`, `2TB`), and **real primary monitor tag** (`FHD · 1920x1080`, `QHD 2K · 2560x1440`, `UWQHD`, `4K UHD`).
+  - Vector resolution auto-scaler adapts every HUD layout cleanly across all `87AD:70DB` USB panel resolutions (`1600×720`, `1920×462`, `1920×440`, `1280×480`, `960×540`, `800×480`, `640×480`, `320×320`) in both landscape and portrait orientations.
 - **Automatic Windows Monitor Off & Black Screensaver Mirroring (`mirror_monitor_sleep = true`):**
   - Hooks Windows `GUID_CONSOLE_DISPLAY_STATE` power events and active `scrnsave.scr` state. Whenever your main monitors turn off or your Windows screensaver activates, the AMOLED panel automatically turns **100% off (`#000000` pure black)** while keeping video/camera streams warm for **`< 50 ms` instant wake-up** the moment you touch your mouse or keyboard (pausing streams only after >15 minutes of overnight sleep).
 - **Orbital Anti-Burn-In (`anti_burn_in = true`):** Smooth `±3 px` sinusoidal pixel-shift every 2 minutes in static `dashboard` mode.
@@ -270,7 +289,8 @@ Right-click the tray icon next to your Windows clock to control everything live:
 ├── Mode: Local Loop Video + Sensor HUD
 ├── Mode: Local Loop Video Only
 ├── ──────────────────────────────────────────────
-├── Interchangeable HUD Design          ► (HUD 4 / HUD 1 / HUD 2 / HUD 3 / HUD 5)
+├── Interchangeable HUD Design          ► (HUD 1 Central Visor / HUD 2..5 Smoked Glass / HUD 6 Human Pro ★)
+├── Hide HUD / Maximize Background (Ctrl+Alt+▲) & Restore HUD (Ctrl+Alt+▼)
 ├── Custom RTSP / IP Cameras            ► (Camera List / + Add from Clipboard / Sub-Stream [Default ON])
 ├── Dahua P2P / SmartPSS Cameras        ► (Configure P2P / CH01..CH16+ [⚡ PRELOADED] / Sub-Stream [Default ON])
 ├── ⚡ Configure Order, Mosaic & Preload (Ctrl+Alt+◄/►)...
@@ -299,7 +319,7 @@ Right-click the tray icon next to your Windows clock to control everything live:
 ## 10. Quick Installation & System Requirements
 
 ### Option 1: Single-File Windows Installer *(Recommended)*
-1. Download **[`Thermalright-OLED-HUD-Setup-v1.2.0.exe`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.2.0.exe)** *(or **[`Thermalright-OLED-HUD-Portable-v1.2.0.zip`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.2.0.zip)**)*.
+1. Download **[`Thermalright-OLED-HUD-Setup-v1.3.0.exe`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.3.0.exe)** *(or **[`Thermalright-OLED-HUD-Portable-v1.3.0.zip`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.3.0.zip)**)*.
 2. Right-click → **Run as administrator** *(recommended so Setup can register UAC-free elevated logon autostart for Kernel ETW FPS and direct `PawnIO` hardware telemetry)*.
 3. Setup installs `thermalright-oled-hud.exe` to `%LOCALAPPDATA%\Programs\Thermalright-OLED-HUD`, **preserves your existing `config.toml` & custom camera order on upgrades** (or generates a clean blank `config.toml` on fresh install), creates Desktop & Start Menu shortcuts, and includes `Uninstall.bat`.
 
@@ -319,7 +339,7 @@ Right-click the tray icon next to your Windows clock to control everything live:
 | Key | Allowed Values | Default | Description |
 | :--- | :--- | :--- | :--- |
 | `mode` | `"dashboard"`, `"rtsp_hud"`, `"rtsp"`, `"camera_hud"`, `"camera"`, `"video_hud"`, `"video"` | `"dashboard"` | Active visual source and HUD visibility. |
-| `hud_style` | `"hud4"`, `"hud1"`, `"hud2"`, `"hud3"`, `"hud5"` | `"hud4"` | Active interchangeable HUD template. |
+| `hud_style` | `"hud4"`, `"hud1"`, `"hud2"`, `"hud3"`, `"hud5"`, `"hud6"` | `"hud4"` | Active interchangeable HUD template (`"hud4"` = HUD 1 Central Visor, `"hud6"` = HUD 6 Human Pro ★). |
 | `video_path` | Local file path | `""` | Path to `.mp4 / .mkv / .webm / .mov / .avi / .gif` for infinite-loop playback. |
 | `video_aspect` | `"fit"`, `"fill"`, `"stretch"` | `"fit"` | `fit` (proportional + black OLED bars), `fill` (`20:9` full-bleed zoom), or `stretch`. |
 | `active_rtsp_camera` | `1..N` | `1` | Active camera index (1-based) in `[[rtsp_cameras]]`. |
@@ -348,7 +368,7 @@ Right-click the tray icon next to your Windows clock to control everything live:
 - `thermalright-oled-hud.exe --capture [optional_output.png]` — Captures an exact `1600×720` PNG of the live OLED frame.
 - `thermalright-oled-hud.exe --self-test [output.png]` — Tests `87AD:70DB` WinUSB connection and sends a live telemetry frame.
 - `thermalright-oled-hud.exe --test-rtsp-preview [output.png]` — Tests decoding the first `[[rtsp_cameras]]` stream.
-- `thermalright-oled-hud.exe --test-all-huds <output_dir>` — Generates `.png` previews of all 5 HUD designs.
+- `thermalright-oled-hud.exe --test-all-huds <output_dir>` — Generates `.png` previews of all 6 HUD designs.
 - `thermalright-oled-hud.exe --dump-sensors` — Exports all raw detected hardware sensors to `hwinfo-sensors-dump.txt`.
 
 ### Build from Source

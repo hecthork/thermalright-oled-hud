@@ -1086,7 +1086,7 @@ unsafe fn paint_manager_window(hwnd: HWND) {
 
         let _ = SelectObject(hdc, f_row_b);
         let summary_top = format!(
-            "Rotación Ctrl+Alt+◄/►: {} cámaras  |  Precarga Sub-Stream: {} cámaras",
+            "Ctrl+Alt+◄/►: {} cám.  |  Precarga: {}  |  Ctrl+Alt+▲/▼: Ocultar/Ver HUD",
             cycle_cnt, preload_cnt
         );
         draw_txt(

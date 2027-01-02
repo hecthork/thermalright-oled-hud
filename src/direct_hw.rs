@@ -1,4 +1,5 @@
-//! Direct Kernel, Silicon & NVIDIA Driver Telemetry (0 dependency on HWiNFO64, MSI Afterburner, or RTSS):
+#![allow(dead_code)]
+//! Direct Kernel, Silicon & Universal GPU/CPU/SMBIOS Telemetry (0 dependency on HWiNFO64, MSI Afterburner, or RTSS):
 //! 1. `NvidiaDirectReader`: Queries `nvml.dll` + `nvapi64.dll` (`NvAPI_GPU_ThermalGetSensors` `0x65FE3AAD`)
 //!    directly for RTX 5070 Core Temp, GDDR7 VRAM Temp, HotSpot Temp (if present), Power (mW), Load %,
 //!    Fan PWM %, Clocks, Dedicated VRAM, and Hardware Thermal Throttling flags.
@@ -69,6 +70,7 @@ unsafe impl Sync for NvApiThermal {}
 #[derive(Debug, Clone, Default)]
 pub struct DirectGpuSample {
     pub name: String,
+    pub vendor: String,
     pub core_temp_c: Option<f64>,
     pub mem_temp_c: Option<f64>,
     pub hotspot_temp_c: Option<f64>,
@@ -77,6 +79,7 @@ pub struct DirectGpuSample {
     pub fan_pct: Option<f64>,
     pub clock_mhz: Option<f64>,
     pub vram_used_mb: Option<f64>,
+    pub vram_total_mb: Option<f64>,
     pub thermal_throttling: bool,
 }
 
@@ -97,6 +100,7 @@ impl NvidiaDirectReader {
         let nvml = self.nvml.as_ref()?;
         let mut out = DirectGpuSample {
             name: nvml.gpu_name.clone(),
+            vendor: "NVIDIA".to_string(),
             ..Default::default()
         };
 
@@ -134,8 +138,13 @@ impl NvidiaDirectReader {
             }
 
             let mut mem = NvmlMemory { total: 0, free: 0, used: 0 };
-            if (nvml.get_mem)(nvml.device, &mut mem) == 0 && mem.used > 0 {
-                out.vram_used_mb = Some((mem.used as f64) / (1024.0 * 1024.0));
+            if (nvml.get_mem)(nvml.device, &mut mem) == 0 {
+                if mem.used > 0 {
+                    out.vram_used_mb = Some((mem.used as f64) / (1024.0 * 1024.0));
+                }
+                if mem.total > 0 {
+                    out.vram_total_mb = Some((mem.total as f64) / (1024.0 * 1024.0));
+                }
             }
 
             if let Some(get_thr) = nvml.get_throttle {
@@ -1335,4 +1344,731 @@ unsafe fn resolve_pid_filename_upper(pid: u32) -> String {
         .next()
         .unwrap_or(&full)
         .to_ascii_uppercase()
+}
+
+// =============================================================================
+// 4. UNIVERSAL DXGI GPU + AMD RADEON ADL + SMBIOS RAM + WIN32 CPU MHz & DISKS
+// =============================================================================
+
+const IID_IDXGI_FACTORY1: GUID = GUID {
+    Data1: 0x770A_AE78,
+    Data2: 0xF26F,
+    Data3: 0x4DBA,
+    Data4: [0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87],
+};
+
+const IID_IDXGI_ADAPTER3: GUID = GUID {
+    Data1: 0x6459_67A4,
+    Data2: 0x1392,
+    Data3: 0x4310,
+    Data4: [0xA7, 0x98, 0x80, 0x53, 0xCE, 0x3E, 0x93, 0xFD],
+};
+
+#[repr(C)]
+struct DxgiAdapterDesc1 {
+    description: [u16; 128],
+    vendor_id: u32,
+    device_id: u32,
+    sub_sys_id: u32,
+    revision: u32,
+    dedicated_video_memory: usize,
+    dedicated_system_memory: usize,
+    shared_system_memory: usize,
+    adapter_luid: [u32; 2],
+    flags: u32,
+}
+
+const _: [(); 312] = [(); std::mem::size_of::<DxgiAdapterDesc1>()];
+
+#[repr(C)]
+#[derive(Default)]
+struct DxgiQueryVideoMemoryInfo {
+    budget: u64,
+    current_usage: u64,
+    available_for_reservation: u64,
+    current_reservation: u64,
+}
+
+pub struct DxgiUniversalGpuReader {
+    adapter1: *mut c_void,
+    adapter3: *mut c_void,
+    pub gpu_name: String,
+    pub vendor: String,
+    pub vram_total_mb: Option<f64>,
+}
+
+unsafe impl Send for DxgiUniversalGpuReader {}
+unsafe impl Sync for DxgiUniversalGpuReader {}
+
+impl DxgiUniversalGpuReader {
+    pub fn new() -> Self {
+        unsafe { init_dxgi_best_gpu() }.unwrap_or(Self {
+            adapter1: null_mut(),
+            adapter3: null_mut(),
+            gpu_name: String::new(),
+            vendor: String::new(),
+            vram_total_mb: None,
+        })
+    }
+
+    pub fn query_vram_used_mb(&self) -> Option<f64> {
+        if self.adapter3.is_null() {
+            return None;
+        }
+        unsafe {
+            let vtbl = *(self.adapter3 as *const *const usize);
+            // IDXGIAdapter3::QueryVideoMemoryInfo is vtable slot 14
+            let fn_ptr = *vtbl.add(14);
+            if fn_ptr == 0 {
+                return None;
+            }
+            let query_fn: unsafe extern "system" fn(
+                *mut c_void,
+                u32,
+                u32,
+                *mut DxgiQueryVideoMemoryInfo,
+            ) -> i32 = std::mem::transmute(fn_ptr);
+            let mut info = DxgiQueryVideoMemoryInfo::default();
+            // 0 = DXGI_MEMORY_SEGMENT_GROUP_LOCAL
+            if query_fn(self.adapter3, 0, 0, &mut info) >= 0 && info.current_usage > 0 {
+                Some((info.current_usage as f64) / (1024.0 * 1024.0))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+impl Drop for DxgiUniversalGpuReader {
+    fn drop(&mut self) {
+        unsafe {
+            if !self.adapter3.is_null() {
+                com_release(self.adapter3);
+            }
+            if !self.adapter1.is_null() {
+                com_release(self.adapter1);
+            }
+        }
+    }
+}
+
+unsafe fn com_release(obj: *mut c_void) {
+    if obj.is_null() {
+        return;
+    }
+    let vtbl = *(obj as *const *const usize);
+    let rel_ptr = *vtbl.add(2);
+    if rel_ptr != 0 {
+        let rel_fn: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(rel_ptr);
+        let _ = rel_fn(obj);
+    }
+}
+
+unsafe fn init_dxgi_best_gpu() -> Option<DxgiUniversalGpuReader> {
+    let h_dxgi = LoadLibraryA(b"dxgi.dll\0".as_ptr());
+    if h_dxgi.is_null() {
+        return None;
+    }
+    let p_create = GetProcAddress(h_dxgi, b"CreateDXGIFactory1\0".as_ptr());
+    if p_create.is_null() {
+        return None;
+    }
+    let create_fn: unsafe extern "system" fn(*const GUID, *mut *mut c_void) -> i32 =
+        std::mem::transmute(p_create);
+    let mut factory: *mut c_void = null_mut();
+    if create_fn(&IID_IDXGI_FACTORY1, &mut factory) < 0 || factory.is_null() {
+        return None;
+    }
+
+    let f_vtbl = *(factory as *const *const usize);
+    // IDXGIFactory1::EnumAdapters1 is vtable slot 12
+    let enum_ptr = *f_vtbl.add(12);
+    if enum_ptr == 0 {
+        com_release(factory);
+        return None;
+    }
+    let enum_fn: unsafe extern "system" fn(*mut c_void, u32, *mut *mut c_void) -> i32 =
+        std::mem::transmute(enum_ptr);
+
+    let mut best_adapter: *mut c_void = null_mut();
+    let mut best_score: u64 = 0;
+    let mut best_name = String::new();
+    let mut best_vendor = String::new();
+    let mut best_vram_mb: Option<f64> = None;
+
+    for idx in 0..16u32 {
+        let mut adp: *mut c_void = null_mut();
+        if enum_fn(factory, idx, &mut adp) < 0 || adp.is_null() {
+            break;
+        }
+        let a_vtbl = *(adp as *const *const usize);
+        // IDXGIAdapter1::GetDesc1 is vtable slot 10
+        let desc_ptr = *a_vtbl.add(10);
+        if desc_ptr == 0 {
+            com_release(adp);
+            continue;
+        }
+        let get_desc1: unsafe extern "system" fn(*mut c_void, *mut DxgiAdapterDesc1) -> i32 =
+            std::mem::transmute(desc_ptr);
+        let mut desc: DxgiAdapterDesc1 = std::mem::zeroed();
+        if get_desc1(adp, &mut desc) < 0 {
+            com_release(adp);
+            continue;
+        }
+
+        // Skip DXGI_ADAPTER_FLAG_SOFTWARE (2) & Microsoft Basic Render Driver (0x1414)
+        if (desc.flags & 2) != 0 || desc.vendor_id == 0x1414 {
+            com_release(adp);
+            continue;
+        }
+
+        let end = desc
+            .description
+            .iter()
+            .position(|&c| c == 0)
+            .unwrap_or(desc.description.len());
+        let raw_name = String::from_utf16_lossy(&desc.description[..end]).trim().to_string();
+        if raw_name.is_empty() || raw_name.to_ascii_uppercase().contains("BASIC RENDER") {
+            com_release(adp);
+            continue;
+        }
+
+        let ded_bytes = desc.dedicated_video_memory as u64;
+        let shared_bytes = desc.shared_system_memory as u64;
+        let discrete_bonus: u64 = if matches!(desc.vendor_id, 0x10DE | 0x1002) && ded_bytes >= 1024 * 1024 * 1024 {
+            1u64 << 42
+        } else {
+            0
+        };
+        let score = discrete_bonus + ded_bytes * 4 + (shared_bytes / 4) + 1;
+
+        if score > best_score {
+            if !best_adapter.is_null() {
+                com_release(best_adapter);
+            }
+            best_adapter = adp;
+            best_score = score;
+            best_vendor = match desc.vendor_id {
+                0x10DE => "NVIDIA".to_string(),
+                0x1002 => "AMD".to_string(),
+                0x8086 => "INTEL".to_string(),
+                _ => "GPU".to_string(),
+            };
+            best_name = clean_gpu_display_name(&raw_name);
+            let eff_vram = if ded_bytes >= 128 * 1024 * 1024 {
+                ded_bytes
+            } else {
+                shared_bytes
+            };
+            best_vram_mb = if eff_vram > 0 {
+                Some((eff_vram as f64) / (1024.0 * 1024.0))
+            } else {
+                None
+            };
+        } else {
+            com_release(adp);
+        }
+    }
+
+    com_release(factory);
+
+    if best_adapter.is_null() {
+        return None;
+    }
+
+    // Query optional IDXGIAdapter3 for live VRAM usage across AMD / Intel / NVIDIA
+    let mut adapter3: *mut c_void = null_mut();
+    let b_vtbl = *(best_adapter as *const *const usize);
+    let qi_ptr = *b_vtbl.add(0);
+    if qi_ptr != 0 {
+        let qi_fn: unsafe extern "system" fn(*mut c_void, *const GUID, *mut *mut c_void) -> i32 =
+            std::mem::transmute(qi_ptr);
+        let _ = qi_fn(best_adapter, &IID_IDXGI_ADAPTER3, &mut adapter3);
+    }
+
+    Some(DxgiUniversalGpuReader {
+        adapter1: best_adapter,
+        adapter3,
+        gpu_name: best_name,
+        vendor: best_vendor,
+        vram_total_mb: best_vram_mb,
+    })
+}
+
+pub fn clean_gpu_display_name(raw: &str) -> String {
+    let s = raw
+        .replace("(R)", "")
+        .replace("(TM)", "")
+        .replace("NVIDIA ", "")
+        .replace("AMD ", "")
+        .replace("Intel ", "")
+        .replace(" Series", "")
+        .replace(" Graphics", "");
+    collapse_spaces(&s)
+}
+
+pub fn clean_cpu_display_name(raw: &str) -> (String, String) {
+    let up = raw.to_ascii_uppercase();
+    let vendor = if up.contains("AMD") || up.contains("RYZEN") || up.contains("THREADRIPPER") || up.contains("EPYC") {
+        "AMD".to_string()
+    } else if up.contains("INTEL") || up.contains("CORE") || up.contains("XEON") {
+        "INTEL".to_string()
+    } else {
+        "CPU".to_string()
+    };
+
+    // Strip noisy "@ 2.50GHz", "14th Gen", "8-Core Processor", "(R)", "(TM)" while keeping real model ("Core i5-14400F", "Ryzen 7 7800X3D")
+    let mut s = raw
+        .replace("(R)", "")
+        .replace("(TM)", "")
+        .replace("Intel ", "")
+        .replace("AMD ", "");
+    if let Some(at_pos) = s.find('@') {
+        s.truncate(at_pos);
+    }
+    if let Some(w_pos) = s.to_ascii_lowercase().find(" w/ ") {
+        s.truncate(w_pos);
+    }
+    if let Some(w_pos) = s.to_ascii_lowercase().find(" with ") {
+        s.truncate(w_pos);
+    }
+    for gen_num in 6..=20 {
+        let pat = format!("{}th Gen ", gen_num);
+        s = s.replace(&pat, "");
+    }
+    s = s
+        .replace("1st Gen ", "")
+        .replace("2nd Gen ", "")
+        .replace("3rd Gen ", "");
+
+    // Remove trailing "N-Core Processor" / "Processor" / "CPU"
+    let words: Vec<&str> = s.split_whitespace().collect();
+    let mut kept: Vec<&str> = Vec::with_capacity(words.len());
+    for w in words {
+        let wl = w.to_ascii_lowercase();
+        if wl == "processor" || wl == "cpu" || wl.ends_with("-core") || wl.ends_with("-cores") {
+            continue;
+        }
+        kept.push(w);
+    }
+    let cleaned = kept.join(" ");
+    let final_name = if cleaned.is_empty() {
+        collapse_spaces(raw)
+    } else {
+        cleaned
+    };
+    (vendor, final_name)
+}
+
+fn collapse_spaces(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+// Direct AMD Radeon Driver Telemetry (atiadlxx.dll — zero-admin user-mode Overdrive5)
+unsafe extern "C" fn adl_malloc(size: i32) -> *mut c_void {
+    if size <= 0 {
+        return null_mut();
+    }
+    let layout = match std::alloc::Layout::from_size_align(size as usize, 8) {
+        Ok(l) => l,
+        Err(_) => return null_mut(),
+    };
+    std::alloc::alloc_zeroed(layout) as *mut c_void
+}
+
+#[repr(C)]
+struct AdlTemperature {
+    size: i32,
+    temperature: i32, // millidegrees Celsius (e.g. 54000 = 54.0°C)
+}
+
+#[repr(C)]
+struct AdlPmActivity {
+    size: i32,
+    engine_clock: i32, // 10 kHz units (e.g. 240000 = 2400 MHz)
+    memory_clock: i32,
+    vddc: i32,
+    activity_percent: i32,
+    current_performance_level: i32,
+    current_bus_speed: i32,
+    current_bus_lanes: i32,
+    maximum_bus_lanes: i32,
+    reserved: i32,
+}
+
+#[repr(C)]
+struct AdlFanSpeedValue {
+    size: i32,
+    speed_type: i32, // 1 = Percentage (%)
+    fan_speed: i32,
+    flags: i32,
+}
+
+pub struct AmdAdlDirectReader {
+    ctx: *mut c_void,
+    adapter_index: i32,
+    temp_get: Option<unsafe extern "C" fn(*mut c_void, i32, i32, *mut AdlTemperature) -> i32>,
+    act_get: Option<unsafe extern "C" fn(*mut c_void, i32, *mut AdlPmActivity) -> i32>,
+    fan_get: Option<unsafe extern "C" fn(*mut c_void, i32, i32, *mut AdlFanSpeedValue) -> i32>,
+}
+
+unsafe impl Send for AmdAdlDirectReader {}
+unsafe impl Sync for AmdAdlDirectReader {}
+
+impl AmdAdlDirectReader {
+    pub fn new() -> Self {
+        unsafe { init_amd_adl() }.unwrap_or(Self {
+            ctx: null_mut(),
+            adapter_index: 0,
+            temp_get: None,
+            act_get: None,
+            fan_get: None,
+        })
+    }
+
+    pub fn sample(&self) -> Option<DirectGpuSample> {
+        if self.ctx.is_null() {
+            return None;
+        }
+        let mut out = DirectGpuSample {
+            vendor: "AMD".to_string(),
+            ..Default::default()
+        };
+        let mut any_ok = false;
+        unsafe {
+            if let Some(tg) = self.temp_get {
+                let mut t = AdlTemperature {
+                    size: std::mem::size_of::<AdlTemperature>() as i32,
+                    temperature: 0,
+                };
+                if tg(self.ctx, self.adapter_index, 0, &mut t) == 0 {
+                    let deg = (t.temperature as f64) / 1000.0;
+                    if (5.0..=135.0).contains(&deg) {
+                        out.core_temp_c = Some(deg);
+                        any_ok = true;
+                    }
+                }
+            }
+            if let Some(ag) = self.act_get {
+                let mut act: AdlPmActivity = std::mem::zeroed();
+                act.size = std::mem::size_of::<AdlPmActivity>() as i32;
+                if ag(self.ctx, self.adapter_index, &mut act) == 0 {
+                    if (0..=100).contains(&act.activity_percent) {
+                        out.usage_pct = Some(act.activity_percent as f64);
+                        any_ok = true;
+                    }
+                    let mhz = (act.engine_clock as f64) / 100.0;
+                    if (50.0..=5500.0).contains(&mhz) {
+                        out.clock_mhz = Some(mhz);
+                    }
+                }
+            }
+            if let Some(fg) = self.fan_get {
+                let mut fv = AdlFanSpeedValue {
+                    size: std::mem::size_of::<AdlFanSpeedValue>() as i32,
+                    speed_type: 1,
+                    fan_speed: 0,
+                    flags: 0,
+                };
+                if fg(self.ctx, self.adapter_index, 0, &mut fv) == 0 && (0..=100).contains(&fv.fan_speed) {
+                    out.fan_pct = Some(fv.fan_speed as f64);
+                }
+            }
+        }
+        if any_ok { Some(out) } else { None }
+    }
+}
+
+unsafe fn init_amd_adl() -> Option<AmdAdlDirectReader> {
+    let h = LoadLibraryA(b"atiadlxx.dll\0".as_ptr());
+    if h.is_null() {
+        return None;
+    }
+    let p_create = GetProcAddress(h, b"ADL2_Main_Control_Create\0".as_ptr());
+    if p_create.is_null() {
+        return None;
+    }
+    let create_fn: unsafe extern "C" fn(
+        unsafe extern "C" fn(i32) -> *mut c_void,
+        i32,
+        *mut *mut c_void,
+    ) -> i32 = std::mem::transmute(p_create);
+    let mut ctx: *mut c_void = null_mut();
+    if create_fn(adl_malloc, 1, &mut ctx) != 0 || ctx.is_null() {
+        return None;
+    }
+    let p_temp = GetProcAddress(h, b"ADL2_Overdrive5_Temperature_Get\0".as_ptr());
+    let p_act = GetProcAddress(h, b"ADL2_Overdrive5_CurrentActivity_Get\0".as_ptr());
+    let p_fan = GetProcAddress(h, b"ADL2_Overdrive5_FanSpeed_Get\0".as_ptr());
+    Some(AmdAdlDirectReader {
+        ctx,
+        adapter_index: 0,
+        temp_get: if p_temp.is_null() { None } else { Some(std::mem::transmute(p_temp)) },
+        act_get: if p_act.is_null() { None } else { Some(std::mem::transmute(p_act)) },
+        fan_get: if p_fan.is_null() { None } else { Some(std::mem::transmute(p_fan)) },
+    })
+}
+
+/// Queries live CPU frequency (MHz) natively on ANY Intel or AMD Windows PC via `CallNtPowerInformation(ProcessorInformation = 11)`.
+pub fn query_windows_cpu_live_mhz() -> Option<f64> {
+    type CallNtPowerInfoFn =
+        unsafe extern "system" fn(i32, *const c_void, u32, *mut u8, u32) -> i32;
+    static FN: OnceLock<Option<CallNtPowerInfoFn>> = OnceLock::new();
+    let f = (*FN.get_or_init(|| unsafe {
+        let h = LoadLibraryA(b"powrprof.dll\0".as_ptr());
+        if h.is_null() {
+            return None;
+        }
+        let p = GetProcAddress(h, b"CallNtPowerInformation\0".as_ptr());
+        if p.is_null() { None } else { Some(std::mem::transmute(p)) }
+    }))?;
+
+    // Support up to 128 logical cores (24 bytes per PROCESSOR_POWER_INFORMATION)
+    for max_cores in [32usize, 64, 128, 256] {
+        let mut buf = vec![0u8; max_cores * 24];
+        let status = unsafe { f(11, null(), 0, buf.as_mut_ptr(), buf.len() as u32) };
+        if status == 0 {
+            let mut max_cur_mhz: u32 = 0;
+            for chunk in buf.chunks_exact(24) {
+                let max_mhz = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+                let cur_mhz = u32::from_le_bytes([chunk[8], chunk[9], chunk[10], chunk[11]]);
+                if max_mhz == 0 {
+                    break;
+                }
+                if (100..=10_000).contains(&cur_mhz) && cur_mhz > max_cur_mhz {
+                    max_cur_mhz = cur_mhz;
+                }
+            }
+            if max_cur_mhz > 0 {
+                return Some(max_cur_mhz as f64);
+            }
+            break;
+        }
+    }
+    None
+}
+
+/// Reads SMBIOS Type 17 (`Memory Device`) via `GetSystemFirmwareTable('RSMB')` (0 drivers, 0 admin needed!)
+/// to identify exact RAM generation (`DDR4`, `DDR5`, `LPDDR5`, etc.) and configured transfer rate (`MT/s`).
+pub fn query_smbios_ram_spec() -> String {
+    type GetFirmwareFn = unsafe extern "system" fn(u32, u32, *mut u8, u32) -> u32;
+    unsafe {
+        let k32 = to_wide("kernel32.dll");
+        let h_k32 = GetModuleHandleW(k32.as_ptr());
+        if h_k32.is_null() {
+            return "RAM".to_string();
+        }
+        let p_fn = GetProcAddress(h_k32, b"GetSystemFirmwareTable\0".as_ptr());
+        if p_fn.is_null() {
+            return "RAM".to_string();
+        }
+        let get_fw: GetFirmwareFn = std::mem::transmute(p_fn);
+        let rsmb = u32::from_be_bytes(*b"RSMB");
+        let need = get_fw(rsmb, 0, null_mut(), 0);
+        if !(16..=262_144).contains(&need) {
+            return "RAM".to_string();
+        }
+        let mut raw = vec![0u8; need as usize];
+        if get_fw(rsmb, 0, raw.as_mut_ptr(), need) != need || raw.len() < 12 {
+            return "RAM".to_string();
+        }
+
+        // RawSMBIOSData header is 8 bytes: [Used20CallingMethod, MajorVer, MinorVer, DmiRev, Length(4B)]
+        let data = &raw[8..];
+        let mut pos = 0usize;
+        let mut best_ddr = "";
+        let mut best_speed: u32 = 0;
+
+        while pos + 4 <= data.len() {
+            let stype = data[pos];
+            let slen = data[pos + 1] as usize;
+            if slen < 4 || pos + slen > data.len() {
+                break;
+            }
+            let formatted = &data[pos..pos + slen];
+
+            // Advance past unformatted string-set terminated by double NUL (\0\0)
+            let mut str_end = pos + slen;
+            while str_end + 1 < data.len() {
+                if data[str_end] == 0 && data[str_end + 1] == 0 {
+                    str_end += 2;
+                    break;
+                }
+                str_end += 1;
+            }
+
+            if stype == 17 && slen >= 0x17 {
+                let sz_raw = u16::from_le_bytes([formatted[0x0C], formatted[0x0D]]);
+                if sz_raw != 0 && sz_raw != 0xFFFF {
+                    let mem_type = formatted[0x12];
+                    let ddr = match mem_type {
+                        0x18 => "DDR3",
+                        0x1A => "DDR4",
+                        0x1D => "LPDDR4",
+                        0x1E => "LPDDR4X",
+                        0x22 => "DDR5",
+                        0x23 => "LPDDR5",
+                        0x24 => "LPDDR5X",
+                        _ => "",
+                    };
+                    if !ddr.is_empty() {
+                        best_ddr = ddr;
+                    }
+                    let spd_base = u16::from_le_bytes([formatted[0x15], formatted[0x16]]) as u32;
+                    let spd_cfg = if slen >= 0x22 {
+                        u16::from_le_bytes([formatted[0x20], formatted[0x21]]) as u32
+                    } else {
+                        0
+                    };
+                    let spd_ext = if slen >= 0x5C && spd_cfg == 0xFFFF {
+                        u32::from_le_bytes([
+                            formatted[0x58],
+                            formatted[0x59],
+                            formatted[0x5A],
+                            formatted[0x5B],
+                        ])
+                    } else {
+                        0
+                    };
+                    let eff_spd = if (800..=16000).contains(&spd_ext) {
+                        spd_ext
+                    } else if (800..=16000).contains(&spd_cfg) {
+                        spd_cfg
+                    } else if (800..=16000).contains(&spd_base) {
+                        spd_base
+                    } else {
+                        0
+                    };
+                    if eff_spd > best_speed {
+                        best_speed = eff_spd;
+                    }
+                }
+            }
+
+            if stype == 127 {
+                break;
+            }
+            pos = str_end.max(pos + slen);
+        }
+
+        match (!best_ddr.is_empty(), best_speed > 0) {
+            (true, true) => format!("{}-{}", best_ddr, best_speed),
+            (true, false) => best_ddr.to_string(),
+            (false, true) => format!("{} MT/s", best_speed),
+            (false, false) => "RAM".to_string(),
+        }
+    }
+}
+
+/// Maps physical disk numbers (`0..15`) to mounted logical volume letters (e.g. `0 -> "C:"`, `1 -> "D:"`)
+/// using zero-access Volume Manager queries (`dwDesiredAccess = 0`, never spins up sleeping drives!).
+pub fn query_physical_disk_volume_letters() -> HashMap<u8, String> {
+    const IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS: u32 = 0x0056_0000;
+    const IOCTL_STORAGE_GET_DEVICE_NUMBER: u32 = 0x002D_1080;
+    type GetLogicalDrivesFn = unsafe extern "system" fn() -> u32;
+    let mut map: HashMap<u8, Vec<char>> = HashMap::new();
+    unsafe {
+        let k32 = to_wide("kernel32.dll");
+        let h_k32 = GetModuleHandleW(k32.as_ptr());
+        if h_k32.is_null() {
+            return HashMap::new();
+        }
+        let p_gld = GetProcAddress(h_k32, b"GetLogicalDrives\0".as_ptr());
+        if p_gld.is_null() {
+            return HashMap::new();
+        }
+        let get_drives: GetLogicalDrivesFn = std::mem::transmute(p_gld);
+        let mask = get_drives();
+
+        for bit in 0..26u32 {
+            if (mask & (1u32 << bit)) == 0 {
+                continue;
+            }
+            let letter = (b'A' + (bit as u8)) as char;
+            // Skip legacy A:/B: floppy letters
+            if letter == 'A' || letter == 'B' {
+                continue;
+            }
+            let vol = to_wide(&format!("\\\\.\\{}:", letter));
+            let h = CreateFileW(
+                vol.as_ptr(),
+                0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                null(),
+                OPEN_EXISTING,
+                0,
+                null_mut(),
+            );
+            if h.is_null() || h == INVALID_HANDLE_VALUE {
+                continue;
+            }
+            let mut ext_buf = [0u8; 256];
+            let mut ret: u32 = 0;
+            if DeviceIoControl(
+                h,
+                IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS,
+                null(),
+                0,
+                ext_buf.as_mut_ptr() as *mut c_void,
+                ext_buf.len() as u32,
+                &mut ret,
+                null_mut(),
+            ) != 0
+                && ret >= 16
+            {
+                let count = u32::from_le_bytes([ext_buf[0], ext_buf[1], ext_buf[2], ext_buf[3]]) as usize;
+                for i in 0..count.min(8) {
+                    let off = 8 + i * 24;
+                    if off + 4 <= ret as usize {
+                        let dnum = u32::from_le_bytes([
+                            ext_buf[off],
+                            ext_buf[off + 1],
+                            ext_buf[off + 2],
+                            ext_buf[off + 3],
+                        ]);
+                        if dnum < 32 {
+                            let vec = map.entry(dnum as u8).or_default();
+                            if !vec.contains(&letter) {
+                                vec.push(letter);
+                            }
+                        }
+                    }
+                }
+            } else {
+                let mut sdn = [0u32; 3];
+                let mut ret2: u32 = 0;
+                if DeviceIoControl(
+                    h,
+                    IOCTL_STORAGE_GET_DEVICE_NUMBER,
+                    null(),
+                    0,
+                    sdn.as_mut_ptr() as *mut c_void,
+                    std::mem::size_of_val(&sdn) as u32,
+                    &mut ret2,
+                    null_mut(),
+                ) != 0
+                    && ret2 >= 12
+                    && sdn[1] < 32
+                {
+                    let vec = map.entry(sdn[1] as u8).or_default();
+                    if !vec.contains(&letter) {
+                        vec.push(letter);
+                    }
+                }
+            }
+            let _ = CloseHandle(h);
+        }
+    }
+
+    map.into_iter()
+        .map(|(d, letters)| {
+            let joined: String = letters
+                .into_iter()
+                .take(2)
+                .map(|c| format!("{}:", c))
+                .collect::<Vec<_>>()
+                .join(",");
+            (d, joined)
+        })
+        .collect()
 }
