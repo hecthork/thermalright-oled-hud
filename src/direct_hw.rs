@@ -2179,7 +2179,7 @@ pub fn assign_child_to_kill_on_close_job(child: &std::process::Child) {
 /// Cleans up any leftover orphan `dh-fwd.exe` processes whose parent process no longer exists
 /// (e.g. left behind by an older build before Job Object protection), without touching any `dh-fwd.exe`
 /// owned by a currently running parent process!
-pub fn cleanup_orphan_dh_fwd_processes() {
+pub fn cleanup_orphan_dh_fwd_processes() -> bool {
     const TH32CS_SNAPPROCESS: u32 = 0x0000_0002;
     #[repr(C)]
     struct ProcEntry32W {
@@ -2202,13 +2202,13 @@ pub fn cleanup_orphan_dh_fwd_processes() {
         let k32 = to_wide("kernel32.dll");
         let h_k32 = GetModuleHandleW(k32.as_ptr());
         if h_k32.is_null() {
-            return;
+            return false;
         }
         let p_snap = GetProcAddress(h_k32, b"CreateToolhelp32Snapshot\0".as_ptr());
         let p_first = GetProcAddress(h_k32, b"Process32FirstW\0".as_ptr());
         let p_next = GetProcAddress(h_k32, b"Process32NextW\0".as_ptr());
         if p_snap.is_null() || p_first.is_null() || p_next.is_null() {
-            return;
+            return false;
         }
         let snap_fn: SnapFn = std::mem::transmute(p_snap);
         let first_fn: FirstFn = std::mem::transmute(p_first);
@@ -2216,7 +2216,7 @@ pub fn cleanup_orphan_dh_fwd_processes() {
 
         let h_snap = snap_fn(TH32CS_SNAPPROCESS, 0);
         if h_snap.is_null() || h_snap == INVALID_HANDLE_VALUE {
-            return;
+            return false;
         }
 
         let mut live_pids = std::collections::HashSet::with_capacity(256);
@@ -2243,6 +2243,7 @@ pub fn cleanup_orphan_dh_fwd_processes() {
         }
         let _ = CloseHandle(h_snap);
 
+        let mut any_live_remaining = false;
         for (pid, parent_pid) in dh_candidates {
             if parent_pid == 0 || !live_pids.contains(&parent_pid) {
                 let h_proc = OpenProcess(PROCESS_TERMINATE, 0, pid);
@@ -2250,8 +2251,11 @@ pub fn cleanup_orphan_dh_fwd_processes() {
                     let _ = TerminateProcess(h_proc, 1);
                     let _ = CloseHandle(h_proc);
                 }
+            } else {
+                any_live_remaining = true;
             }
         }
+        any_live_remaining
     }
 }
 

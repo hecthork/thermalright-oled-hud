@@ -254,7 +254,7 @@ Open **`⚡ Configure Camera Order & Preload (Ctrl+Alt+◄/►)...`** directly f
   - Every order move and checkbox toggle is **atomically saved and flushed (`sync_all` + `.bak` recovery) to your local `config.toml` immediately**, so your custom camera order and preload selections persist automatically across app restarts, Windows reboots, and version upgrades.
 
 ### Easy Camera Setup
-- **1-Click Clipboard RTSP Import:** Copy any `rtsp://username:password@ip:554/...` URL (`Ctrl + C`), right-click the tray icon → **`Custom RTSP / IP Cameras`** → **`+ Add RTSP camera from Clipboard`**. Supports Hikvision, Dahua, EZVIZ, Tapo, Reolink, Amcrest, Ubiquiti, passwords containing `@` symbols, and Dahua/Imou TCP NetSDK ports (`37777` / `40777`).
+- **1-Click Clipboard RTSP Import:** Copy any `rtsp://username:password@ip:554/...` URL (`Ctrl + C`), right-click the tray icon → **`Custom RTSP / IP Cameras`** → **`+ Add RTSP camera from Clipboard`**. Supports Hikvision, Dahua, EZVIZ, Tapo, Reolink, Amcrest, Ubiquiti, passwords containing `@` symbols, and Dahua/Imou TCP NetSDK ports (`37777`).
 - **Remote Dahua NVR / SmartPSS P2P Serial Support:** Enter your own `nvr_serial`, `nvr_user`, and `nvr_password` in `config.toml` (with `dh-fwd.exe` placed in the app folder). If *SmartPSS* is installed, channel names are imported automatically.
 - **Optional Auto-Carousel:** Disabled by default (`camera_carousel_sec = 0`) so your view never changes unexpectedly, with optional `15 s`, `30 s`, or `60 s` automatic rotation.
 

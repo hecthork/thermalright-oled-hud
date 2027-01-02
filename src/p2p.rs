@@ -36,16 +36,17 @@ impl DahuaP2pTunnel {
         }
 
         // First reap any dead-parent orphan dh-fwd.exe left behind by forced restarts/updates!
-        crate::direct_hw::cleanup_orphan_dh_fwd_processes();
+        let live_dh_running = crate::direct_hw::cleanup_orphan_dh_fwd_processes();
 
-        // If our companion app (modo-smartphone.exe) already owns an active dh-fwd.exe on 18777,
+        // If our companion app (modo-smartphone.exe) already owns an active dh-fwd.exe (even if still mid-handshake!),
         // share 18777/18554 peacefully instead of spawning a second conflicting P2P relay!
         let sdk_addr: SocketAddr = format!("127.0.0.1:{}", LOCAL_P2P_SDK_PORT).parse().unwrap();
-        if TcpStream::connect_timeout(&sdk_addr, Duration::from_millis(35)).is_ok() {
+        let port_bound = TcpStream::connect_timeout(&sdk_addr, Duration::from_millis(35)).is_ok();
+        if live_dh_running || port_bound {
             return Ok(Self {
                 child: None,
                 shared_external: true,
-                sdk_ready: AtomicBool::new(true),
+                sdk_ready: AtomicBool::new(port_bound),
                 serial: serial.to_string(),
                 sdk_port: LOCAL_P2P_SDK_PORT,
                 local_port: LOCAL_P2P_RTSP_PORT,
@@ -127,8 +128,7 @@ impl DahuaP2pTunnel {
         if let Some(c) = self.child.as_mut() {
             matches!(c.try_wait(), Ok(None))
         } else if self.shared_external {
-            let addr: SocketAddr = format!("127.0.0.1:{}", self.sdk_port).parse().unwrap();
-            TcpStream::connect_timeout(&addr, Duration::from_millis(15)).is_ok()
+            crate::direct_hw::cleanup_orphan_dh_fwd_processes()
         } else {
             false
         }
