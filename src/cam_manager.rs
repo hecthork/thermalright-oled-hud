@@ -14,11 +14,11 @@ const fn rgb(r: u8, g: u8, b: u8) -> u32 {
 }
 
 const WIN_W: i32 = 800;
-const WIN_H: i32 = 590;
+const WIN_H: i32 = 626;
 
 const TABLE_X0: i32 = 16;
 const TABLE_X1: i32 = 576;
-const TABLE_HDR_Y0: i32 = 82;
+const TABLE_HDR_Y0: i32 = 116;
 const TABLE_HDR_H: i32 = 30;
 const TABLE_ROWS_Y0: i32 = TABLE_HDR_Y0 + TABLE_HDR_H;
 const ROW_H: i32 = 33;
@@ -35,6 +35,8 @@ const SIDE_X1: i32 = 768;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum BtnAction {
+    SetGrid(u32),
+    ToggleAudio,
     MoveUp,
     MoveDown,
     MoveTop,
@@ -97,64 +99,104 @@ pub fn open_camera_manager(shared: Arc<Mutex<SharedStatus>>) {
     });
 }
 
-fn build_buttons() -> [UiButton; 10] {
+fn build_buttons(cur_grid: u32, cur_audio: bool) -> [UiButton; 16] {
     [
         UiButton {
-            rect: RECT { left: SIDE_X0, top: 82, right: SIDE_X1, bottom: 116 },
+            rect: RECT { left: 162, top: 79, right: 226, bottom: 109 },
+            label: "▣ x1",
+            action: BtnAction::SetGrid(1),
+            accent: if cur_grid == 1 { BtnStyle::Cyan } else { BtnStyle::Neutral },
+        },
+        UiButton {
+            rect: RECT { left: 232, top: 79, right: 296, bottom: 109 },
+            label: "⊞ x2",
+            action: BtnAction::SetGrid(2),
+            accent: if cur_grid == 2 { BtnStyle::Cyan } else { BtnStyle::Neutral },
+        },
+        UiButton {
+            rect: RECT { left: 302, top: 79, right: 366, bottom: 109 },
+            label: "⊞ x4",
+            action: BtnAction::SetGrid(4),
+            accent: if cur_grid == 4 { BtnStyle::Cyan } else { BtnStyle::Neutral },
+        },
+        UiButton {
+            rect: RECT { left: 372, top: 79, right: 436, bottom: 109 },
+            label: "⊞ x6",
+            action: BtnAction::SetGrid(6),
+            accent: if cur_grid == 6 { BtnStyle::Cyan } else { BtnStyle::Neutral },
+        },
+        UiButton {
+            rect: RECT { left: 442, top: 79, right: 506, bottom: 109 },
+            label: "⊞ x8",
+            action: BtnAction::SetGrid(8),
+            accent: if cur_grid == 8 { BtnStyle::Cyan } else { BtnStyle::Neutral },
+        },
+        UiButton {
+            rect: RECT { left: 520, top: 79, right: SIDE_X1, bottom: 109 },
+            label: if cur_audio {
+                "🔊 Audio PC (#1): ACTIVADO"
+            } else {
+                "🔇 Audio PC (#1): APAGADO"
+            },
+            action: BtnAction::ToggleAudio,
+            accent: if cur_audio { BtnStyle::Emerald } else { BtnStyle::Neutral },
+        },
+        UiButton {
+            rect: RECT { left: SIDE_X0, top: 116, right: SIDE_X1, bottom: 150 },
             label: "▲  Subir Posición (Alt+↑)",
             action: BtnAction::MoveUp,
             accent: BtnStyle::Neutral,
         },
         UiButton {
-            rect: RECT { left: SIDE_X0, top: 122, right: SIDE_X1, bottom: 156 },
+            rect: RECT { left: SIDE_X0, top: 156, right: SIDE_X1, bottom: 190 },
             label: "▼  Bajar Posición (Alt+↓)",
             action: BtnAction::MoveDown,
             accent: BtnStyle::Neutral,
         },
         UiButton {
-            rect: RECT { left: SIDE_X0, top: 162, right: SIDE_X1, bottom: 196 },
+            rect: RECT { left: SIDE_X0, top: 196, right: SIDE_X1, bottom: 230 },
             label: "⇈  Mover al #01",
             action: BtnAction::MoveTop,
             accent: BtnStyle::Neutral,
         },
         UiButton {
-            rect: RECT { left: SIDE_X0, top: 202, right: SIDE_X1, bottom: 236 },
+            rect: RECT { left: SIDE_X0, top: 236, right: SIDE_X1, bottom: 270 },
             label: "⇊  Mover al Final",
             action: BtnAction::MoveBottom,
             accent: BtnStyle::Neutral,
         },
         UiButton {
-            rect: RECT { left: SIDE_X0, top: 252, right: SIDE_X1, bottom: 286 },
+            rect: RECT { left: SIDE_X0, top: 286, right: SIDE_X1, bottom: 320 },
             label: "⚡ Preconectar Sub-Stream (Esp)",
             action: BtnAction::TogglePreload,
             accent: BtnStyle::Emerald,
         },
         UiButton {
-            rect: RECT { left: SIDE_X0, top: 292, right: SIDE_X1, bottom: 326 },
+            rect: RECT { left: SIDE_X0, top: 326, right: SIDE_X1, bottom: 360 },
             label: "⟳ Incluir en Ctrl+Alt+◄/► (R)",
             action: BtnAction::ToggleCycle,
             accent: BtnStyle::Neutral,
         },
         UiButton {
-            rect: RECT { left: SIDE_X0, top: 332, right: SIDE_X1, bottom: 366 },
+            rect: RECT { left: SIDE_X0, top: 366, right: SIDE_X1, bottom: 400 },
             label: "✕  Quitar Todas las Precargas",
             action: BtnAction::ClearPreloads,
             accent: BtnStyle::MutedDanger,
         },
         UiButton {
-            rect: RECT { left: SIDE_X0, top: 432, right: SIDE_X1, bottom: 475 },
+            rect: RECT { left: SIDE_X0, top: 466, right: SIDE_X1, bottom: 509 },
             label: "👁  Ver en OLED Ahora (Enter)",
             action: BtnAction::PreviewOnOled,
             accent: BtnStyle::Cyan,
         },
         UiButton {
-            rect: RECT { left: 454, top: 494, right: 592, bottom: 534 },
+            rect: RECT { left: 454, top: 528, right: 592, bottom: 568 },
             label: "↺ Deshacer Cambios",
             action: BtnAction::RestoreInitial,
             accent: BtnStyle::Neutral,
         },
         UiButton {
-            rect: RECT { left: 602, top: 494, right: SIDE_X1, bottom: 534 },
+            rect: RECT { left: 602, top: 528, right: SIDE_X1, bottom: 568 },
             label: "✓ Guardado — Cerrar",
             action: BtnAction::SaveAndClose,
             accent: BtnStyle::Emerald,
@@ -342,6 +384,55 @@ unsafe fn execute_action(hwnd: HWND, action: BtnAction) {
 
     if let Ok(mut guard) = manager_store().lock() {
         if let Some(st) = guard.as_mut() {
+            if let BtnAction::SetGrid(gn) = action {
+                if let Ok(mut shared) = st.shared.lock() {
+                    shared.config.camera_grid = match gn {
+                        2 => 2,
+                        4 => 4,
+                        6 => 6,
+                        8 => 8,
+                        _ => 1,
+                    };
+                    if !shared.config.is_camera_mode() {
+                        if let Some(first) = st.rows.iter().find(|r| r.in_cycle).or_else(|| st.rows.first()) {
+                            match first.id {
+                                CameraId::P2pChannel(ch) => {
+                                    shared.config.camera_channel = ch;
+                                    shared.config.mode = "camera_hud".to_string();
+                                }
+                                CameraId::CustomRtsp(idx) => {
+                                    shared.config.active_rtsp_camera = idx;
+                                    shared.config.mode = "rtsp_hud".to_string();
+                                }
+                            }
+                            st.active_cam = Some(first.id.clone());
+                        }
+                    }
+                    shared.config.save();
+                }
+                st.status_flash = Some(format!("⊞ Vista OLED cambiada a x{} cámara(s) simultáneas.", gn));
+                crate::notify_immediate_camera_switch();
+                drop(guard);
+                let _ = InvalidateRect(hwnd, null(), 0);
+                return;
+            }
+            if action == BtnAction::ToggleAudio {
+                let mut now_on = false;
+                if let Ok(mut shared) = st.shared.lock() {
+                    shared.config.camera_audio = !shared.config.camera_audio;
+                    now_on = shared.config.camera_audio;
+                    shared.config.save();
+                }
+                st.status_flash = Some(if now_on {
+                    "🔊 Audio en parlantes PC activado (reproduce cámara #1 activa).".to_string()
+                } else {
+                    "🔇 Audio en parlantes PC silenciado.".to_string()
+                });
+                crate::notify_immediate_camera_switch();
+                drop(guard);
+                let _ = InvalidateRect(hwnd, null(), 0);
+                return;
+            }
             if action == BtnAction::RestoreInitial {
                 st.rows = st.initial_rows.clone();
                 st.has_edits = false;
@@ -457,7 +548,13 @@ unsafe extern "system" fn cam_mgr_wnd_proc(
             let x = (l_param & 0xFFFF) as i16 as i32;
             let y = ((l_param >> 16) & 0xFFFF) as i16 as i32;
 
-            for btn in build_buttons() {
+            let (cur_grid, cur_audio) = manager_store()
+                .lock()
+                .ok()
+                .and_then(|g| g.as_ref().and_then(|s| s.shared.lock().ok().map(|sh| (sh.config.camera_grid, sh.config.camera_audio))))
+                .unwrap_or((1, false));
+
+            for btn in build_buttons(cur_grid, cur_audio) {
                 if pt_in_rect(x, y, &btn.rect) {
                     execute_action(hwnd, btn.action);
                     return 0;
@@ -690,6 +787,15 @@ unsafe fn paint_manager_window(hwnd: HWND) {
     // Snapshot state
     let snapshot = manager_store().lock().ok().and_then(|g| {
         g.as_ref().map(|s| {
+            let (grid, aud, vis_ids) = s
+                .shared
+                .lock()
+                .ok()
+                .map(|sh| {
+                    let vis = sh.config.visible_grid_camera_ids(&sh.cameras);
+                    (sh.config.camera_grid, sh.config.camera_audio, vis)
+                })
+                .unwrap_or((1, false, Vec::new()));
             (
                 s.rows.clone(),
                 s.selected,
@@ -697,11 +803,22 @@ unsafe fn paint_manager_window(hwnd: HWND) {
                 s.has_edits,
                 s.active_cam.clone(),
                 s.status_flash.clone(),
+                grid,
+                aud,
+                vis_ids,
             )
         })
     });
 
-    if let Some((rows, selected, scroll, has_edits, active_cam, status_flash)) = snapshot {
+    if let Some((rows, selected, scroll, has_edits, active_cam, status_flash, cur_grid, cur_audio, vis_ids)) = snapshot {
+        let _ = SelectObject(hdc, f_row_b);
+        draw_txt(
+            hdc,
+            "Cámaras en OLED:",
+            RECT { left: 18, top: 79, right: 158, bottom: 109 },
+            rgb(125, 211, 252),
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+        );
         // Table outer container
         let tbl_box = RECT { left: TABLE_X0, top: TABLE_HDR_Y0, right: TABLE_X1, bottom: TABLE_Y1 + 2 };
         fill_framed_box(hdc, &tbl_box, rgb(15, 23, 42), rgb(38, 58, 89));
@@ -869,14 +986,23 @@ unsafe fn paint_manager_window(hwnd: HWND) {
                     DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
                 );
 
-                // Column 5: Camera Name (+ EN VIVO tag if currently displayed on OLED)
-                let _ = SelectObject(hdc, if is_live || is_sel { f_row_b } else { f_row });
-                let nm_label = if is_live {
-                    format!("● {} [EN OLED]", row.name)
+                // Column 5: Camera Name (+ EN VIVO / MOSAICO #1..#N tag if currently displayed on OLED)
+                let grid_pos = vis_ids.iter().position(|cid| *cid == row.id);
+                let _ = SelectObject(hdc, if is_live || grid_pos.is_some() || is_sel { f_row_b } else { f_row });
+                let nm_label = if cur_grid > 1 {
+                    if let Some(gp) = grid_pos {
+                        let aud_icon = if gp == 0 && cur_audio { " 🔊" } else { "" };
+                        format!("● {} [MOSAICO #{}{}]", row.name, gp + 1, aud_icon)
+                    } else {
+                        row.name.clone()
+                    }
+                } else if is_live {
+                    let aud_icon = if cur_audio { " 🔊" } else { "" };
+                    format!("● {} [EN OLED{}]", row.name, aud_icon)
                 } else {
                     row.name.clone()
                 };
-                let nm_col = if is_live {
+                let nm_col = if is_live || grid_pos.is_some() {
                     rgb(56, 189, 248)
                 } else if row.in_cycle {
                     rgb(241, 245, 249)
@@ -911,27 +1037,27 @@ unsafe fn paint_manager_window(hwnd: HWND) {
         }
 
         // Right-side helper tip card between buttons
-        let tip_box = RECT { left: SIDE_X0, top: 374, right: SIDE_X1, bottom: 424 };
+        let tip_box = RECT { left: SIDE_X0, top: 408, right: SIDE_X1, bottom: 458 };
         fill_framed_box(hdc, &tip_box, rgb(15, 25, 45), rgb(30, 58, 95));
         let _ = SelectObject(hdc, f_sub);
         draw_txt(
             hdc,
             "Atajos: ↑/↓ elegir  |  Espacio = Precarga",
-            RECT { left: SIDE_X0 + 8, top: 378, right: SIDE_X1 - 6, bottom: 399 },
+            RECT { left: SIDE_X0 + 8, top: 412, right: SIDE_X1 - 6, bottom: 433 },
             rgb(148, 163, 184),
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
         draw_txt(
             hdc,
             "Alt+↑/↓ mover  |  Ctrl+S guardar",
-            RECT { left: SIDE_X0 + 8, top: 399, right: SIDE_X1 - 6, bottom: 420 },
+            RECT { left: SIDE_X0 + 8, top: 433, right: SIDE_X1 - 6, bottom: 454 },
             rgb(148, 163, 184),
             DT_LEFT | DT_VCENTER | DT_SINGLELINE,
         );
 
         // Action & Footer Buttons
         let _ = SelectObject(hdc, f_row_b);
-        for btn in build_buttons() {
+        for btn in build_buttons(cur_grid, cur_audio) {
             let (bg, border, fg) = match btn.accent {
                 BtnStyle::Neutral => (rgb(24, 37, 62), rgb(56, 78, 112), rgb(226, 232, 240)),
                 BtnStyle::Cyan => (rgb(11, 74, 110), rgb(14, 165, 233), rgb(224, 242, 254)),
@@ -966,7 +1092,7 @@ unsafe fn paint_manager_window(hwnd: HWND) {
         draw_txt(
             hdc,
             &summary_top,
-            RECT { left: 16, top: 492, right: 446, bottom: 514 },
+            RECT { left: 16, top: 526, right: 446, bottom: 548 },
             if preload_cnt > 0 { rgb(110, 231, 183) } else { rgb(226, 232, 240) },
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );
@@ -975,7 +1101,7 @@ unsafe fn paint_manager_window(hwnd: HWND) {
         let sub_line = if let Some(flash) = status_flash {
             flash
         } else if preload_cnt == 0 {
-            "Auto-guardado en config.toml • 0 en RAM (~1.1s nativo al cambiar, 0 KB/s extra)".to_string()
+            "Auto-guardado en config.toml • En x2/x4/x6/x8 el audio PC reproduce solo la cámara #1.".to_string()
         } else {
             format!(
                 "Auto-guardado en config.toml • {} en RAM (< 20 ms cambio instantáneo)",
@@ -985,7 +1111,7 @@ unsafe fn paint_manager_window(hwnd: HWND) {
         draw_txt(
             hdc,
             &sub_line,
-            RECT { left: 16, top: 514, right: 446, bottom: 536 },
+            RECT { left: 16, top: 548, right: 446, bottom: 570 },
             rgb(148, 163, 184),
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
         );

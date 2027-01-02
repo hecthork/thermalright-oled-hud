@@ -58,6 +58,85 @@ impl OledRenderer {
         &self.pixmap
     }
 
+    /// Draws crisp dark-cyan borders and `#1 [AUDIO] NOMBRE` / `#2 NOMBRE` pill tags on `x2/x4/x6/x8` mosaic cells.
+    pub fn decorate_mosaic_rgba(
+        &mut self,
+        rgba: &mut [u8],
+        width: u32,
+        height: u32,
+        cells: &[(u32, u32, u32, u32, String, bool, bool)],
+    ) {
+        if self.pixmap.width() != width || self.pixmap.height() != height {
+            if let Some(pm) = Pixmap::new(width, height) {
+                self.pixmap = pm;
+            }
+        }
+        let dst = self.pixmap.data_mut();
+        if dst.len() != rgba.len() {
+            return;
+        }
+        dst.copy_from_slice(rgba);
+
+        for (idx, (cx, cy, cw, ch, title, has_frame, is_audio)) in cells.iter().enumerate() {
+            let fx = *cx as f32;
+            let fy = *cy as f32;
+            let fw = *cw as f32;
+            let fh = *ch as f32;
+            self.fill_and_stroke_rrect(
+                fx + 0.5,
+                fy + 0.5,
+                (fw - 1.0).max(4.0),
+                (fh - 1.0).max(4.0),
+                2.0,
+                Color::from_rgba8(0, 0, 0, 0),
+                Some((
+                    if *is_audio {
+                        Color::from_rgba8(0, 255, 172, 200)
+                    } else {
+                        Color::from_rgba8(0, 224, 255, 145)
+                    },
+                    1.5,
+                )),
+            );
+
+            let tag = if *is_audio {
+                format!("#{} [AUDIO] {}", idx + 1, title)
+            } else if *has_frame {
+                format!("#{} {}", idx + 1, title)
+            } else {
+                format!("#{} {} ...", idx + 1, title)
+            };
+            let pill_w = (self.measure_text(&tag, 12.0, true) + 18.0).min((fw - 12.0).max(36.0));
+            let pill_h = 22.0f32;
+            self.fill_and_stroke_rrect(
+                fx + 6.0,
+                fy + 6.0,
+                pill_w,
+                pill_h,
+                6.0,
+                Color::from_rgba8(8, 16, 30, 210),
+                Some((
+                    if *is_audio {
+                        Color::from_rgba8(0, 255, 172, 185)
+                    } else {
+                        Color::from_rgba8(0, 210, 255, 140)
+                    },
+                    1.0,
+                )),
+            );
+            let txt_col = if *is_audio {
+                [110, 255, 198]
+            } else if *has_frame {
+                [232, 245, 255]
+            } else {
+                [148, 186, 214]
+            };
+            self.draw_text_fit(&tag, fx + 14.0, fy + 9.0, (pill_w - 16.0).max(16.0), 11.5, true, txt_col);
+        }
+
+        rgba.copy_from_slice(self.pixmap.data());
+    }
+
     pub fn record_sample(&mut self, s: &TelemetrySnapshot) {
         push_history(&mut self.cpu_history, s.cpu_usage_pct.unwrap_or(0.0) as f32);
         push_history(&mut self.cpu_temp_history, s.cpu_temp_c.unwrap_or(30.0) as f32);
@@ -272,11 +351,14 @@ impl OledRenderer {
         let emerald_bright = Color::from_rgba8(0, 255, 168, 255);
         let magenta_accent = Color::from_rgba8(255, 64, 152, 255);
 
-        // 0. Center Tactical HUD Reticle Sight (hugs inner wing edges so center camera viewport stays 100% open!)
-        let center_x = (left_x + wing_w + right_x) * 0.5;
-        let center_y = 342.0 + sy;
-        let max_r = ((right_x - (left_x + wing_w)) * 0.5 - 24.0).clamp(220.0, 458.0);
-        self.draw_tactical_reticle(center_x, center_y, max_r, has_video_bg);
+        // 0. Center Tactical HUD Reticle Sight (hidden in x2/x4/x6/x8 mosaic mode so all camera cells stay 100% clean!)
+        let is_mosaic_bg = badge_label.map_or(false, |b| b.starts_with("MOSAICO "));
+        if !is_mosaic_bg {
+            let center_x = (left_x + wing_w + right_x) * 0.5;
+            let center_y = 342.0 + sy;
+            let max_r = ((right_x - (left_x + wing_w)) * 0.5 - 24.0).clamp(220.0, 458.0);
+            self.draw_tactical_reticle(center_x, center_y, max_r, has_video_bg);
+        }
 
         // 1. TOP-LEFT MODULE (y = 3..83): Live Camera Badge + 24/7 Direct Voltages + Dynamic STATES Box
         let top_y = 3.0 + sy;

@@ -79,20 +79,22 @@ fn run_ps_hidden(script: &str) -> bool {
 }
 
 fn main() {
-    let title = "Setup - Thermalright OLED Telemetry & Camera HUD v1.1.0";
+    let title = "Setup - Thermalright OLED Telemetry & Camera HUD v1.2.0";
     let dest_dir = install_target_dir();
     let exe_path = dest_dir.join("thermalright-oled-hud.exe");
     let cfg_path = dest_dir.join("config.toml");
 
     let welcome = format!(
-        "Welcome to the Thermalright OLED Telemetry & Camera HUD v1.1.0 Setup.\n\n\
+        "Welcome to the Thermalright OLED Telemetry & Camera HUD v1.2.0 Setup.\n\n\
          Destination folder:\n\
          {}\n\n\
-         • Installs the native Rust engine v1.1.0 (clean default dashboard mode)\n\
-         • Includes Visual Camera Order & Selective Sub-Stream Preload Manager (< 20 ms instant zapping)\n\
+         • Installs the native Rust engine v1.2.0 (clean default dashboard mode)\n\
+         • NEW: x1 / x2 / x4 / x6 / x8 Live Multi-Camera CCTV Mosaic on OLED + Live Camera #1 PC Speaker Audio\n\
+         • NEW: On-Demand Dahua P2P Port Closure & Non-Exclusive Ctrl+Alt+Arrow Global Hotkey\n\
+         • Visual Camera Order & Selective Sub-Stream Preload Manager (< 20 ms instant zapping)\n\
          • Preserves your existing config.toml & saved camera order on upgrades (or creates a clean template on fresh install)\n\
          • Adds Desktop and Start Menu shortcuts + Uninstall.bat\n\n\
-         Do you want to install Thermalright OLED HUD v1.1.0 now?",
+         Do you want to install Thermalright OLED HUD v1.2.0 now?",
         dest_dir.display()
     );
 

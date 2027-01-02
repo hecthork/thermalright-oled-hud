@@ -62,6 +62,10 @@ pub struct AppConfig {
     pub camera_channel: u32,
     /// true = Sub-Stream ligero por defecto siempre (cambiar manualmente a false solo para Main Stream HD)
     pub camera_substream: bool,
+    /// Cantidad de cámaras simultáneas en pantalla OLED: 1, 2 (2x1), 4 (2x2), 6 (3x2) u 8 (4x2)
+    pub camera_grid: u32,
+    /// Reproducir pista de audio en vivo por los parlantes de la PC (en x2/x4/x6/x8 reproduce solo la cámara #1)
+    pub camera_audio: bool,
     /// Relación de aspecto de cámaras/video: "fit" (proporcional con barras negras), "fill" (zoom/recorte), "stretch" (estirar)
     pub video_aspect: String,
     /// Oculta el agujero físico (punch-hole) con una franja lateral completa de 76px (por defecto false: se usa la muesca discreta integrada al 100% del panel)
@@ -105,6 +109,8 @@ impl Default for AppConfig {
             nvr_password: String::new(),
             camera_channel: 1,
             camera_substream: true,
+            camera_grid: 1,
+            camera_audio: false,
             video_aspect: "fit".to_string(),
             hide_camera_hole: false,
             camera_carousel_sec: 0,
@@ -317,6 +323,13 @@ impl AppConfig {
             self.nvr_label = "NVR P2P".to_string();
         }
         self.camera_channel = self.camera_channel.clamp(1, 32);
+        self.camera_grid = match self.camera_grid {
+            2 => 2,
+            4 => 4,
+            6 => 6,
+            8 => 8,
+            _ => 1,
+        };
         self.video_aspect = match self.video_aspect.trim().to_ascii_lowercase().as_str() {
             "fill" | "cover" | "crop" => "fill".to_string(),
             "stretch" => "stretch".to_string(),
@@ -358,6 +371,67 @@ impl AppConfig {
             }
             _ => None,
         }
+    }
+
+    pub fn is_camera_mode(&self) -> bool {
+        matches!(self.mode.as_str(), "camera" | "camera_hud" | "rtsp" | "rtsp_hud")
+    }
+
+    /// Ordered list of 1, 2, 4, 6, or 8 CameraIds currently visible on the OLED panel
+    /// (index 0 is always Camera #1 — the primary audio source when `camera_audio` is enabled!).
+    pub fn visible_grid_camera_ids(&self, smartpss_cams: &[CameraChannel]) -> Vec<CameraId> {
+        if !self.is_camera_mode() {
+            return Vec::new();
+        }
+        let resolved = self.resolve_cameras(smartpss_cams, false);
+        if resolved.is_empty() {
+            return Vec::new();
+        }
+        let grid_n = (self.camera_grid as usize).clamp(1, 8);
+        if grid_n == 1 {
+            return self
+                .active_camera_id()
+                .or_else(|| Some(resolved[0].id.clone()))
+                .into_iter()
+                .collect();
+        }
+
+        let mut pool: Vec<CameraId> = resolved
+            .iter()
+            .filter(|e| e.in_cycle)
+            .map(|e| e.id.clone())
+            .collect();
+        if pool.len() < grid_n {
+            for e in &resolved {
+                if !pool.contains(&e.id) {
+                    pool.push(e.id.clone());
+                }
+            }
+        }
+        if pool.is_empty() {
+            return Vec::new();
+        }
+        let start = self
+            .active_camera_id()
+            .and_then(|cid| pool.iter().position(|x| *x == cid))
+            .unwrap_or(0);
+        let take_n = grid_n.min(pool.len());
+        (0..take_n)
+            .map(|off| pool[(start + off) % pool.len()].clone())
+            .collect()
+    }
+
+    /// True ONLY when a camera view is active and at least one visible camera needs the Dahua P2P tunnel!
+    pub fn warm_dahua_p2p_needed(&self, smartpss_cams: &[CameraChannel]) -> bool {
+        if !self.is_camera_mode() || !self.has_p2p_credentials() {
+            return false;
+        }
+        if matches!(self.mode.as_str(), "camera" | "camera_hud") {
+            return true;
+        }
+        self.visible_grid_camera_ids(smartpss_cams)
+            .iter()
+            .any(|c| matches!(c, CameraId::P2pChannel(_)))
     }
 
     pub fn is_camera_preloaded(&self, id: &CameraId) -> bool {

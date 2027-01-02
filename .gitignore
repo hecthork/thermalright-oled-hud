@@ -15,3 +15,6 @@
 /hwinfo-sensors-dump.txt
 /captura_pantalla_thermalright.png
 *.bat
+
+# Subproyecto separado Modo Smartphone (PC Rust + APK Android Nativo)
+/modo-smartphone/

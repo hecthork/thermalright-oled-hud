@@ -10,13 +10,16 @@
 [![SSD Wear](https://img.shields.io/badge/Disk%20Writes-0%20Bytes%2Fsec-00ffa8?style=for-the-badge)](#2-key-benefits--comparison-vs-official-trcc--alternatives)
 [![License](https://img.shields.io/badge/License-MIT-ffd434?style=for-the-badge)](LICENSE)
 
-[**⬇ Download Windows Installer (`v1.1.0 .exe`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.1.0.exe) · [**📦 Download Portable (`v1.1.0 .zip`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.1.0.zip) · [**📖 Screen Anatomy Guide (`①`–`⑫`)**](#4-complete-screen-anatomy--hardware-sensors-used--to-)
+[**⬇ Download Windows Installer (`v1.2.0 .exe`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.2.0.exe) · [**📦 Download Portable (`v1.2.0 .zip`)**](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.2.0.zip) · [**📖 Screen Anatomy Guide (`①`–`⑫`)**](#4-complete-screen-anatomy--hardware-sensors-used--to-)
 
 ![Animated Live Demo: Loop Videos, 3D Gaming FPS + 1% Low, RTSP Streams & 5 Interchangeable HUDs](assets/thermalright_oled_demo.gif)
 
 *Live capture rendered directly by the engine: seamless 60fps loop video wallpaper, automatic Desktop `240 Hz` → Gold `3D Game FPS + Frametime + 10s 1% Low` switching, `20:9` full-bleed widescreen dock, and instant switching across all 5 HUD layouts.*
 
 </div>
+
+> **📱 Companion Project — Native Android Smartphone & Tablet Edition (`60–120 Hz`):**  
+> Want to repurpose **any old or modern Android smartphone/tablet** into a `60–120 Hz` wireless/USB PC telemetry HUD & `x1/x2/x4/x6/x8` live CCTV monitor (`~2–15%` phone CPU, `0.1%` PC CPU, 100% controlled remotely from Windows)? Check out our dedicated sister repository: **[`hecthork/android-pc-telemetry-hud`](https://github.com/hecthork/android-pc-telemetry-hud)**!
 
 > **Disclaimer:** Independent open-source community project (**MIT License**). Not affiliated with, sponsored by, or endorsed by Thermalright, NVIDIA, Intel, or Dahua.
 
@@ -62,7 +65,7 @@ Although the Wonder Vision panel uses a high-grade `2400×1080` 60 Hz AMOLED scr
 | **Multi-Diode NVIDIA GPU Temperatures** | **Side-by-side `CORE` + `VRAM GDDR` + `HOTSPOT` (`nvml` + `nvapi`)** | Single GPU temp only | Requires external sensor software |
 | **Direct Motherboard Voltages & CPU Watts** | **Direct `PawnIO` (`NCT6798D` ATX/CMOS rails + Intel RAPL `MSR`)** | Partial / missing rails | Requires HWiNFO64 Pro / AIDA64 |
 | **Infinite-Loop Videos & Animated GIFs** | **GPU-decoded (`CUDA NVDEC` / `D3D11VA`) + adaptive SRAM guard (no disconnects)** | Prone to USB disconnects on high-res 60fps videos | Limited / high CPU load |
-| **Live IP Cameras (`RTSP` & `Dahua P2P`)** | **Built-in (`< 20 ms` Sub-Stream RAM preload zapping, custom `Ctrl+Alt+Arrow` order GUI, persistent sessions)** | Not supported | Not supported |
+| **Live IP Cameras (`RTSP` & `Dahua P2P`)** | **Built-in (`x1/x2/x4/x6/x8` live CCTV mosaic, Camera `#1` PC speaker audio, `< 20 ms` Sub-Stream RAM preload, on-demand P2P closure)** | Not supported | Not supported |
 | **Automatic OLED Sleep & Screensaver Mirror** | **Blanks to `#000000` (100% pixels off) with Windows monitors & wakes in `< 50 ms`** | Stays lit or requires manual toggle | Stays lit when monitors sleep |
 
 ---
@@ -195,18 +198,28 @@ Switch instantly from the System Tray menu (`Interchangeable HUD Design`) or set
 
 ---
 
-## 7. Live IP Security Cameras (`RTSP`), Remote `Dahua P2P` NVRs & Instant Zapping (`v1.1.0`)
+## 7. Live IP Security Cameras (`RTSP`), Remote `Dahua P2P`, `x1/x2/x4/x6/x8` Mosaic & PC Speaker Audio (`v1.2.0`)
 
-Monitor your home, studio, or office cameras live on your PC case / desk OLED screen — even while playing fullscreen 3D games — with near-instantaneous switching:
+Monitor your home, studio, or office cameras live on your PC case / desk OLED screen — even while playing fullscreen 3D games — with instant switching, multi-camera mosaics, and optional live audio:
+
+### `x1 / x2 / x4 / x6 / x8` Simultaneous Multi-Camera CCTV Mosaics (`v1.2.0`)
+- Switch instantly between **`x1` (Fullscreen Single Camera)**, **`x2` (`2×1` Side-by-Side)**, **`x4` (`2×2` Quad View)**, **`x6` (`3×2` Grid)**, and **`x8` (`4×2` 8-Camera Matrix)** from the System Tray menu or the visual Camera Order Manager GUI (`camera_grid = 1 | 2 | 4 | 6 | 8`).
+- **Zero Extra USB 2.0 Bandwidth:** Each visible camera is decoded in lightweight **Sub-Stream** directly at its exact tile resolution and composited into a single `1600×720` frame before JPEG encoding — requiring the **exact same USB 2.0 transfer bandwidth as a single camera**.
+- **Zero HUD Occlusion:** In **`HUD 4` (`camera_hud` / `rtsp_hud`)**, the `x2 / x4 / x6 / x8` mosaic frames itself cleanly inside `HUD 4`'s `956 × 512 px` open central viewport (automatically hiding the decorative center reticle so no telemetry wing covers any camera cell), while **`Camera Only` (`camera` / `rtsp`)** spans 100% of the AMOLED panel.
+
+### Live Camera Audio Through PC Speakers (`camera_audio`, `v1.2.0`)
+- Enable **`🔊 Play Camera (#1) Audio on PC Speakers`** from the System Tray menu or Camera Order Manager GUI (`camera_audio = true`, disabled by default).
+- **Single-Camera Mode (`x1`):** Plays the active camera's live audio track (`G.711A/U`, `AAC`, `PCM` via native `dhplay.dll` `PLAY_PlaySound` for Dahua NetSDK/P2P or `WinMM waveOut` for RTSP) directly through your default Windows speakers/headphones. Cameras without a microphone continue streaming video silently without errors.
+- **Multi-Camera Mosaics (`x2 / x4 / x6 / x8`):** **Strictly isolates audio output to Camera `#1` (the primary top-left slot)** while keeping cameras `#2` through `#8` 100% muted so audio tracks never overlap. Stepping cameras via **`Ctrl + Alt + Left / Right Arrow`** or moving a camera to `#01` shifts both the mosaic order and the active audio channel automatically.
 
 ### Sub-Stream Always Default (`rtsp_substream = true`, `camera_substream = true`)
 - By default, **all camera connections always request lightweight Sub-Stream video** (`rType = 3` on Dahua NetSDK, `subtype=1` on Dahua RTSP, and `/Channels/X02` on Hikvision/ONVIF RTSP with automatic fallback to Main Stream if a single-stream camera lacks a Sub-Stream).
-- Sub-Stream keeps remote internet bandwidth minimal, prevents USB 2.0 frame drops, and decodes instantaneously — while still letting you manually switch to **Main Stream HD** anytime from the System Tray menu.
+- Sub-Stream keeps remote internet bandwidth minimal, prevents USB 2.0 frame drops, and decodes instantaneously — while still letting you manually switch to **Main Stream HD** anytime in `x1` mode from the System Tray menu.
 
-### Persistent Native Sessions & Fast Async Engine (`~0.8–1.3 s` On-Demand Switch, `0 KB/s` Idle)
-- **Persistent Dahua NetSDK Login Pool (`dhnetsdk.dll` + `dhplay.dll`):** When *SmartPSS* is installed on the PC, authenticated `CLIENT_LoginEx2` sessions are pooled in RAM across channel switches (never logging out on channel transitions), so switching channels sends a lightweight `CLIENT_RealPlayEx` request identically to *SmartPSS*.
-- **Persistent P2P Background Tunnel:** `dh-fwd.exe` stays continuously connected (`18777 -> 37777` & `18554 -> 554`, with `dh-fwd.log` locked to `0 bytes` Read-Only) even when switching between NVR P2P cameras, custom RTSP cameras, or pure telemetry `dashboard` mode — eliminating multi-second cloud P2P re-handshakes.
-- **Non-Blocking Async Stream Engine:** Endpoint protocol detection is cached in RAM (`0 ms` repeat overhead), previous streams tear down asynchronously off the main thread (`< 0.05 ms`), frame buffers recycle in L3 cache with `0` heap allocations/sec, and pure-RTSP streams leverage GPU `D3D11VA` / `CUDA NVDEC` hardware acceleration.
+### Strict On-Demand Dahua P2P Port Lifecycle & Persistent Sessions (`v1.2.0`)
+- **On-Demand P2P Activation & Automatic Port Closure:** `dh-fwd.exe` and local P2P ports (`18777`, `18554`) are opened **exclusively when a Dahua P2P camera view is active**, and are **100% closed (`0` background processes, `0` listening ports)** the instant you switch to `Pure-Black OLED Dashboard`, `Local Loop Video`, or pure `RTSP` — leaving your remote NVR's cloud P2P connections completely free for mobile apps or our companion Android HUD edition.
+- **Persistent Dahua NetSDK Login Pool (`dhnetsdk.dll` + `dhplay.dll`):** While viewing Dahua cameras, authenticated `CLIENT_LoginEx2` sessions stay pooled in RAM across channel switches with serialized `CLIENT_RealPlayEx` handshakes (`dh-fwd.log` locked to `0 bytes` Read-Only for `0 B/s` SSD wear).
+- **Non-Exclusive `Ctrl + Alt + Left / Right Arrow` Global Hotkey (`WH_KEYBOARD_LL`):** Dedicated `0%`-CPU low-level keyboard hook thread eliminates Win32 `RegisterHotKey` single-process conflicts, allowing both Thermalright OLED HUD and the companion Android Smartphone HUD to use **`Ctrl + Alt + Left / Right Arrow`** on the same PC simultaneously.
 
 ### Visual Camera Order & Selective Sub-Stream Preload Manager (`< 20 ms` Instant Zapping)
 Open **`⚡ Configure Camera Order & Preload (Ctrl+Alt+◄/►)...`** directly from the System Tray right-click menu to customize your exact monitoring workflow in a dedicated non-blocking window:
@@ -260,7 +273,9 @@ Right-click the tray icon next to your Windows clock to control everything live:
 ├── Interchangeable HUD Design          ► (HUD 4 / HUD 1 / HUD 2 / HUD 3 / HUD 5)
 ├── Custom RTSP / IP Cameras            ► (Camera List / + Add from Clipboard / Sub-Stream [Default ON])
 ├── Dahua P2P / SmartPSS Cameras        ► (Configure P2P / CH01..CH16+ [⚡ PRELOADED] / Sub-Stream [Default ON])
-├── ⚡ Configure Camera Order & Preload (Ctrl+Alt+◄/►)...
+├── ⚡ Configure Order, Mosaic & Preload (Ctrl+Alt+◄/►)...
+├── ⊞ Simultaneous Cameras on Screen    ► (x1 Fullscreen / x2 [2×1] / x4 [2×2] / x6 [3×2] / x8 [4×2])
+├── 🔊 Play Camera (#1) Audio on PC Speakers
 ├── Ctrl+Alt+◄/► Sequence & Carousel    ► (Open Manager / ◄ Prev / ► Next / #01..#N Custom Order / Carousel)
 ├── Pick Local Video / GIF File...
 ├── Aspect Ratio (Cameras / Video)      ► (Proportional Fit + Black Bars / 20:9 Fill Zoom / Stretch)
@@ -284,7 +299,7 @@ Right-click the tray icon next to your Windows clock to control everything live:
 ## 10. Quick Installation & System Requirements
 
 ### Option 1: Single-File Windows Installer *(Recommended)*
-1. Download **[`Thermalright-OLED-HUD-Setup-v1.1.0.exe`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.1.0.exe)** *(or **[`Thermalright-OLED-HUD-Portable-v1.1.0.zip`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.1.0.zip)**)*.
+1. Download **[`Thermalright-OLED-HUD-Setup-v1.2.0.exe`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Setup-v1.2.0.exe)** *(or **[`Thermalright-OLED-HUD-Portable-v1.2.0.zip`](https://github.com/hecthork/thermalright-oled-hud/releases/latest/download/Thermalright-OLED-HUD-Portable-v1.2.0.zip)**)*.
 2. Right-click → **Run as administrator** *(recommended so Setup can register UAC-free elevated logon autostart for Kernel ETW FPS and direct `PawnIO` hardware telemetry)*.
 3. Setup installs `thermalright-oled-hud.exe` to `%LOCALAPPDATA%\Programs\Thermalright-OLED-HUD`, **preserves your existing `config.toml` & custom camera order on upgrades** (or generates a clean blank `config.toml` on fresh install), creates Desktop & Start Menu shortcuts, and includes `Uninstall.bat`.
 
@@ -315,6 +330,8 @@ Right-click the tray icon next to your Windows clock to control everything live:
 | `nvr_password` | Password | `""` | Your Dahua NVR password *(empty by default)*. |
 | `camera_channel` | `1..32` | `1` | Active P2P NVR camera channel. |
 | `camera_substream` | `true` / `false` | `true` | Always uses Sub-Stream by default (`true`) for fast, smooth remote P2P streaming. |
+| `camera_grid` | `1`, `2`, `4`, `6`, `8` | `1` | Simultaneous cameras displayed on the OLED (`1` fullscreen, `2×1`, `2×2`, `3×2`, `4×2` mosaic). |
+| `camera_audio` | `true` / `false` | `false` | Plays live camera audio through PC speakers (strictly Camera `#1` only in `x2/x4/x6/x8` mosaics). |
 | `camera_order` | Array of IDs | `[]` | Custom `Ctrl+Alt+Arrow` camera sequence (e.g. `["rtsp:1", "p2p:5", "p2p:1"]`), persisted automatically by the Tray GUI Manager. |
 | `preloaded_cameras` | Array of IDs | `[]` | Selected cameras kept pre-connected in Sub-Stream RAM (`< 20 ms` instant zapping), e.g. `["rtsp:1", "p2p:5"]`. |
 | `disabled_cameras` | Array of IDs | `[]` | Cameras temporarily skipped during `Ctrl+Alt+Arrow` / carousel rotation. |

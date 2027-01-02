@@ -6,6 +6,7 @@ mod dahua_sdk;
 mod direct_hw;
 mod hwinfo;
 mod p2p;
+mod pc_audio;
 mod render;
 mod tray;
 mod usb;
@@ -15,10 +16,11 @@ mod win32;
 use config::{AppConfig, AspectMode, CameraId, HudStyle};
 use dahua_sdk::{
     invalidate_host_logins, is_dahua_sdk_available, logout_all_pooled_sessions,
-    take_p2p_tunnel_heal_needed,
+    stop_all_dahua_audio, take_p2p_tunnel_heal_needed,
 };
 use hwinfo::HwInfoReader;
 use p2p::{load_smartpss_cameras, CameraChannel, DahuaP2pTunnel, LOCAL_P2P_SDK_PORT};
+use pc_audio::RtspPcAudioMonitor;
 use render::OledRenderer;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
@@ -220,6 +222,10 @@ fn run_daemon() {
     let mut active_cam_id: Option<CameraId> = None;
     let mut preload_pool: HashMap<CameraId, VideoStream> = HashMap::new();
     let mut preload_retry_at: HashMap<CameraId, Instant> = HashMap::new();
+    let mut mosaic_pool: HashMap<CameraId, VideoStream> = HashMap::new();
+    let mut mosaic_retry_at: HashMap<CameraId, Instant> = HashMap::new();
+    let mut mosaic_rgba_buf: Vec<u8> = Vec::new();
+    let mut rtsp_audio_mon = RtspPcAudioMonitor::new();
     let mut preload_sync_timer = Instant::now() - Duration::from_secs(5);
     let mut last_stream_attempt = Instant::now() - Duration::from_secs(10);
     let mut switch_stopwatch: Option<(CameraId, String, Instant)> = None;
@@ -354,8 +360,9 @@ fn run_daemon() {
                     blank_since = None;
                     // If dh-fwd sat completely idle (> 45s) while monitors were off with no active stream,
                     // recycle it immediately on wake so we never hit an expired 30s cloud relay agent!
-                    if slept_for >= Duration::from_secs(45) && video_stream.is_none() {
+                    if slept_for >= Duration::from_secs(45) && video_stream.is_none() && mosaic_pool.is_empty() {
                         preload_pool.clear();
+                        mosaic_pool.clear();
                         p2p_tunnel = None;
                         invalidate_host_logins("127.0.0.1", LOCAL_P2P_SDK_PORT);
                         last_tunnel_attempt = Instant::now() - Duration::from_secs(10);
@@ -377,15 +384,29 @@ fn run_daemon() {
         // (100% pixels physically off, ~0.0% CPU). Keep camera warm for instant <50ms wake-up during
         // short breaks (<15 min), and pause stream only if monitors stay off >15 minutes overnight!
         if oled_is_blanked {
+            rtsp_audio_mon.stop();
+            stop_all_dahua_audio();
+            if let Some(vs) = video_stream.as_ref() {
+                vs.set_audio_enabled(false);
+            }
+            for vs in mosaic_pool.values() {
+                vs.set_audio_enabled(false);
+            }
             if blank_since.map_or(false, |t| t.elapsed() >= Duration::from_secs(900)) {
                 active_cam_id = None;
                 video_stream = None;
                 preload_pool.clear();
+                mosaic_pool.clear();
                 p2p_tunnel = None;
                 logout_all_pooled_sessions();
-            } else if let Some(vs) = video_stream.as_mut() {
-                // Drain decoded frames silently without rendering or JPEG encoding so channel doesn't stall
-                let _ = vs.poll_latest_frame();
+            } else {
+                if let Some(vs) = video_stream.as_mut() {
+                    // Drain decoded frames silently without rendering or JPEG encoding so channel doesn't stall
+                    let _ = vs.poll_latest_frame();
+                }
+                for vs in mosaic_pool.values_mut() {
+                    let _ = vs.poll_latest_frame();
+                }
             }
 
             if last_usb_keepalive.elapsed() >= Duration::from_millis(1600) {
@@ -460,14 +481,17 @@ fn run_daemon() {
             .map(|c| c.name.as_str())
             .unwrap_or("RTSP");
 
-        // Keep Dahua P2P tunnel persistently alive whenever NVR credentials exist, AND auto-heal (`dh-fwd.exe` restart)
-        // automatically if the upstream Dahua cloud relay agent timed out twice consecutively!
-        if cfg.has_p2p_credentials() {
+        // Activate Dahua P2P tunnel & ports (18777/18554) ONLY when a visible camera mode needs Dahua P2P!
+        // As soon as the user switches to Dashboard OLED, Video/GIF, or pure RTSP, close all P2P ports & sessions so P2P is 100% free!
+        let need_dahua_p2p = cfg.warm_dahua_p2p_needed(&cameras);
+        let is_mosaic_mode = (is_cam_mode || is_rtsp_mode) && cfg.camera_grid > 1;
+        if need_dahua_p2p {
             let need_relay_heal = take_p2p_tunnel_heal_needed();
             if need_relay_heal {
                 log_line("Auto-curación P2P: el relay en la nube dejó de responder -> reciclando dh-fwd.exe automáticamente...");
                 video_stream = None;
                 preload_pool.clear();
+                mosaic_pool.clear();
                 p2p_tunnel = None;
                 invalidate_host_logins("127.0.0.1", LOCAL_P2P_SDK_PORT);
                 last_tunnel_attempt = Instant::now() - Duration::from_secs(10);
@@ -482,13 +506,13 @@ fn run_daemon() {
                 p2p_tunnel = None;
                 invalidate_host_logins("127.0.0.1", LOCAL_P2P_SDK_PORT);
                 log_line(&format!(
-                    "Iniciando túnel P2P persistente Dahua hacia serial {} (NetSDK 18777->37777 + RTSP 18554->554)...",
+                    "Iniciando túnel P2P bajo demanda Dahua hacia serial {} (NetSDK 18777->37777 + RTSP 18554->554)...",
                     cfg.nvr_serial
                 ));
                 match DahuaP2pTunnel::start(&cfg.nvr_serial) {
                     Ok(t) => {
                         log_line(&format!(
-                            "Túnel P2P persistente activo (NetSDK=127.0.0.1:{}, RTSP=127.0.0.1:{})",
+                            "Túnel P2P activo (NetSDK=127.0.0.1:{}, RTSP=127.0.0.1:{})",
                             t.sdk_port, t.local_port
                         ));
                         p2p_tunnel = Some(t);
@@ -499,10 +523,27 @@ fn run_daemon() {
                 }
             }
         } else {
-            p2p_tunnel = None;
+            let had_p2p_preloads = preload_pool
+                .keys()
+                .any(|cid| matches!(cid, CameraId::P2pChannel(_)))
+                || mosaic_pool
+                    .keys()
+                    .any(|cid| matches!(cid, CameraId::P2pChannel(_)));
+            if had_p2p_preloads {
+                preload_pool.retain(|cid, _| !matches!(cid, CameraId::P2pChannel(_)));
+                mosaic_pool.retain(|cid, _| !matches!(cid, CameraId::P2pChannel(_)));
+            }
+            if p2p_tunnel.is_some() || had_p2p_preloads {
+                stop_all_dahua_audio();
+                p2p_tunnel = None;
+                invalidate_host_logins("127.0.0.1", LOCAL_P2P_SDK_PORT);
+                log_line("Fondo distinto a Dahua P2P -> túnel y puertos P2P Dahua (18777/18554) cerrados y liberados.");
+            }
         }
 
-        let desired_cam_id: Option<CameraId> = if is_rtsp_mode {
+        let desired_cam_id: Option<CameraId> = if is_mosaic_mode {
+            None
+        } else if is_rtsp_mode {
             if cfg.rtsp_cameras.is_empty() {
                 None
             } else {
@@ -516,6 +557,10 @@ fn run_daemon() {
             None
         };
 
+        if !is_mosaic_mode && !mosaic_pool.is_empty() {
+            mosaic_pool.clear();
+        }
+
         // Demote previous active camera back to Sub-Stream preload pool if user checked it for preload (0 ms reuse!),
         // or drop it asynchronously (< 0.05 ms, 0 bandwidth) if unchecked!
         if active_cam_id != desired_cam_id {
@@ -528,7 +573,12 @@ fn run_daemon() {
             }
             if let Some(prev_id) = active_cam_id.take() {
                 if let Some(mut prev_vs) = video_stream.take() {
-                    if cfg.is_camera_preloaded(&prev_id)
+                    let allow_preload_keep = match prev_id {
+                        CameraId::P2pChannel(_) => is_cam_mode,
+                        CameraId::CustomRtsp(_) => is_rtsp_mode,
+                    };
+                    if allow_preload_keep
+                        && cfg.is_camera_preloaded(&prev_id)
                         && prev_vs.substream_pref
                         && prev_vs.width == canvas_w
                         && prev_vs.height == canvas_h
@@ -550,8 +600,41 @@ fn run_daemon() {
         }
 
         let mut status_banner: Option<(String, bool)> = None;
+        let mut mosaic_frame_ready: Option<u64> = None;
 
-        if let Some(ref target_cid) = desired_cam_id {
+        if is_mosaic_mode {
+            video_stream = None;
+            active_cam_id = None;
+            preload_pool.clear();
+
+            let vis_ids = cfg.visible_grid_camera_ids(&cameras);
+            if vis_ids.is_empty() {
+                mosaic_pool.clear();
+                stop_all_dahua_audio();
+                rtsp_audio_mon.stop();
+                status_banner = Some((
+                    "CONFIGURA TUS CÁMARAS NVR P2P O RTSP PARA ACTIVAR EL MOSAICO".to_string(),
+                    true,
+                ));
+            } else {
+                mosaic_frame_ready = Some(update_and_composite_oled_mosaic(
+                    &vis_ids,
+                    &cfg,
+                    &cameras,
+                    p2p_tunnel.as_ref(),
+                    canvas_w,
+                    canvas_h,
+                    show_hud,
+                    stream_fps,
+                    aspect,
+                    &mut mosaic_pool,
+                    &mut mosaic_retry_at,
+                    &mut mosaic_rgba_buf,
+                    &mut renderer,
+                    &mut rtsp_audio_mon,
+                ));
+            }
+        } else if let Some(ref target_cid) = desired_cam_id {
             if let Some((target_url, want_sub, cam_label)) =
                 resolve_camera_stream_spec(target_cid, &cfg, &cameras, p2p_tunnel.as_ref(), false)
             {
@@ -703,19 +786,50 @@ fn run_daemon() {
             video_stream = None;
         }
 
-        // Maintain background Sub-Stream preload pool exclusively for cameras checked by the user,
+        // Synchronize PC speaker audio in single-camera / non-mosaic modes
+        if !is_mosaic_mode {
+            for vs in preload_pool.values() {
+                vs.set_audio_enabled(false);
+            }
+            if (is_cam_mode || is_rtsp_mode) && cfg.camera_audio {
+                if let Some(vs) = video_stream.as_ref() {
+                    vs.set_audio_enabled(true);
+                    if let Some((pri, fb)) = vs.rtsp_audio_urls() {
+                        stop_all_dahua_audio();
+                        rtsp_audio_mon.sync(Some(&pri), fb.as_deref());
+                    } else {
+                        rtsp_audio_mon.stop();
+                    }
+                } else {
+                    stop_all_dahua_audio();
+                    rtsp_audio_mon.stop();
+                }
+            } else {
+                if let Some(vs) = video_stream.as_ref() {
+                    vs.set_audio_enabled(false);
+                }
+                stop_all_dahua_audio();
+                rtsp_audio_mon.stop();
+            }
+        }
+
+        // Maintain background Sub-Stream preload pool exclusively for cameras checked by the user (in x1 mode),
         // waiting until the active camera already has a live frame so background preloads NEVER compete
         // with the foreground camera during initial boot, wake-from-sleep, or P2P relay recovery!
-        let active_cam_ready_for_bg_preload = match desired_cam_id.as_ref() {
-            None => true,
-            Some(dcid) => {
-                video_stream
-                    .as_mut()
-                    .and_then(|vs| vs.poll_latest_frame())
-                    .is_some()
-                    || retained_camera_frame
-                        .as_ref()
-                        .map_or(false, |(rid, _, _, _, t)| rid == dcid && t.elapsed() < Duration::from_secs(5))
+        let active_cam_ready_for_bg_preload = if is_mosaic_mode {
+            false
+        } else {
+            match desired_cam_id.as_ref() {
+                None => true,
+                Some(dcid) => {
+                    video_stream
+                        .as_mut()
+                        .and_then(|vs| vs.poll_latest_frame())
+                        .is_some()
+                        || retained_camera_frame
+                            .as_ref()
+                            .map_or(false, |(rid, _, _, _, t)| rid == dcid && t.elapsed() < Duration::from_secs(5))
+                }
             }
         };
         if active_cam_ready_for_bg_preload && preload_sync_timer.elapsed() >= Duration::from_millis(900) {
@@ -742,55 +856,59 @@ fn run_daemon() {
         let force_keepalive = last_usb_keepalive.elapsed() >= Duration::from_millis(900);
 
         let packet_opt = if is_any_stream_mode {
-            let live_frame_opt: Option<(&[u8], u64)> = if let Some(vs) = video_stream.as_mut() {
-                if let Some((v_rgba, v_seq)) = vs.poll_latest_frame() {
-                    if let Some(ref cid) = active_cam_id {
-                        let should_refresh_cache = match retained_camera_frame.as_ref() {
-                            Some((rid, rw, rh, _, t)) => {
-                                rid != cid
-                                    || *rw != canvas_w
-                                    || *rh != canvas_h
-                                    || t.elapsed() >= Duration::from_millis(900)
+            let effective_frame: Option<(&[u8], u64)> = if let Some(m_seq) = mosaic_frame_ready {
+                Some((mosaic_rgba_buf.as_slice(), m_seq))
+            } else {
+                let live_frame_opt: Option<(&[u8], u64)> = if let Some(vs) = video_stream.as_mut() {
+                    if let Some((v_rgba, v_seq)) = vs.poll_latest_frame() {
+                        if let Some(ref cid) = active_cam_id {
+                            let should_refresh_cache = match retained_camera_frame.as_ref() {
+                                Some((rid, rw, rh, _, t)) => {
+                                    rid != cid
+                                        || *rw != canvas_w
+                                        || *rh != canvas_h
+                                        || t.elapsed() >= Duration::from_millis(900)
+                                }
+                                None => true,
+                            };
+                            if should_refresh_cache {
+                                retained_camera_frame = Some((
+                                    cid.clone(),
+                                    canvas_w,
+                                    canvas_h,
+                                    v_rgba.to_vec(),
+                                    Instant::now(),
+                                ));
+                            } else if let Some((_, _, _, _, ref mut ts)) = retained_camera_frame {
+                                *ts = Instant::now();
                             }
-                            None => true,
-                        };
-                        if should_refresh_cache {
-                            retained_camera_frame = Some((
-                                cid.clone(),
-                                canvas_w,
-                                canvas_h,
-                                v_rgba.to_vec(),
-                                Instant::now(),
-                            ));
-                        } else if let Some((_, _, _, _, ref mut ts)) = retained_camera_frame {
-                            *ts = Instant::now();
                         }
+                        Some((v_rgba, v_seq))
+                    } else {
+                        None
                     }
-                    Some((v_rgba, v_seq))
                 } else {
                     None
-                }
-            } else {
-                None
-            };
+                };
 
-            // Fallback to retained freeze-frame (up to 35s) during silent background P2P reconnects on the SAME camera!
-            let effective_frame: Option<(&[u8], u64)> = if live_frame_opt.is_some() {
-                live_frame_opt
-            } else if let (Some(ref want_cid), Some((ref rid, rw, rh, ref buf, ts))) =
-                (&desired_cam_id, &retained_camera_frame)
-            {
-                if want_cid == rid
-                    && *rw == canvas_w
-                    && *rh == canvas_h
-                    && ts.elapsed() < Duration::from_secs(35)
+                // Fallback to retained freeze-frame (up to 35s) during silent background P2P reconnects on the SAME camera!
+                if live_frame_opt.is_some() {
+                    live_frame_opt
+                } else if let (Some(ref want_cid), Some((ref rid, rw, rh, ref buf, ts))) =
+                    (&desired_cam_id, &retained_camera_frame)
                 {
-                    Some((buf.as_slice(), u64::MAX - 1))
+                    if want_cid == rid
+                        && *rw == canvas_w
+                        && *rh == canvas_h
+                        && ts.elapsed() < Duration::from_secs(35)
+                    {
+                        Some((buf.as_slice(), u64::MAX - 1))
+                    } else {
+                        None
+                    }
                 } else {
                     None
                 }
-            } else {
-                None
             };
 
             if let Some((v_rgba, v_seq)) = effective_frame {
@@ -832,14 +950,26 @@ fn run_daemon() {
                             &mut jpeg_scratch,
                         )
                     } else {
-                        let badge = if is_rtsp_mode {
-                            Some(format!("LIVE // {}", rtsp_cam_name.to_uppercase()))
+                        let aud_suffix = if cfg.camera_audio && (is_rtsp_mode || is_cam_mode) {
+                            " · AUDIO"
+                        } else {
+                            ""
+                        };
+                        let badge = if is_mosaic_mode {
+                            Some(format!(
+                                "MOSAICO x{} CÁMARAS // SUB-STREAM{}",
+                                cfg.camera_grid,
+                                if cfg.camera_audio { " · AUDIO #1" } else { "" }
+                            ))
+                        } else if is_rtsp_mode {
+                            Some(format!("LIVE // {}{}", rtsp_cam_name.to_uppercase(), aud_suffix))
                         } else if is_cam_mode {
                             Some(format!(
-                                "{} // CH{:02}: {}",
+                                "{} // CH{:02}: {}{}",
                                 cfg.nvr_label.trim().to_uppercase(),
                                 cfg.camera_channel,
-                                smartpss_cam_name.to_uppercase()
+                                smartpss_cam_name.to_uppercase(),
+                                aud_suffix
                             ))
                         } else {
                             None
@@ -1056,8 +1186,11 @@ fn run_daemon() {
             let _ = FindCloseChangeNotification(h);
         }
     }
+    rtsp_audio_mon.stop();
+    stop_all_dahua_audio();
     drop(video_stream);
     drop(preload_pool);
+    drop(mosaic_pool);
     logout_all_pooled_sessions();
     drop(p2p_tunnel);
     drop(usb_tx);
@@ -1066,6 +1199,277 @@ fn run_daemon() {
     unsafe {
         let _ = timeEndPeriod(1);
     }
+}
+
+fn compute_oled_mosaic_viewport(
+    canvas_w: u32,
+    canvas_h: u32,
+    show_hud: bool,
+    hud_style: HudStyle,
+    hide_hole: bool,
+) -> (u32, u32, u32, u32) {
+    if !show_hud {
+        if canvas_w >= canvas_h && hide_hole {
+            return (76, 0, canvas_w.saturating_sub(76).max(120), canvas_h);
+        }
+        return (0, 0, canvas_w, canvas_h);
+    }
+    if canvas_w < canvas_h {
+        return (0, 42, canvas_w, canvas_h.saturating_sub(308).max(120));
+    }
+    match hud_style {
+        HudStyle::Hud4Cockpit => {
+            let wing_w = if hide_hole { 298u32 } else { 315u32 };
+            let left_x = if hide_hole { 76u32 } else { 3u32 };
+            let vp_x = left_x + wing_w + 4;
+            let right_edge = canvas_w.saturating_sub(3 + wing_w + 4);
+            let vp_y = 85u32;
+            let bot_edge = canvas_h.saturating_sub(123);
+            (
+                vp_x,
+                vp_y,
+                right_edge.saturating_sub(vp_x).max(160),
+                bot_edge.saturating_sub(vp_y).max(120),
+            )
+        }
+        HudStyle::Hud5MinimalBar => {
+            let x0 = if hide_hole { 76 } else { 0 };
+            (
+                x0,
+                0,
+                canvas_w.saturating_sub(x0).max(120),
+                canvas_h.saturating_sub(100).max(120),
+            )
+        }
+        _ => {
+            let x0 = if hide_hole { 76 } else { 0 };
+            (x0, 0, canvas_w.saturating_sub(x0).max(120), canvas_h)
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn update_and_composite_oled_mosaic(
+    vis_ids: &[CameraId],
+    cfg: &AppConfig,
+    smartpss_cams: &[CameraChannel],
+    p2p_tunnel: Option<&DahuaP2pTunnel>,
+    canvas_w: u32,
+    canvas_h: u32,
+    show_hud: bool,
+    stream_fps: u32,
+    aspect: AspectMode,
+    mosaic_pool: &mut HashMap<CameraId, VideoStream>,
+    mosaic_retry_at: &mut HashMap<CameraId, Instant>,
+    mosaic_rgba: &mut Vec<u8>,
+    renderer: &mut OledRenderer,
+    rtsp_audio_mon: &mut RtspPcAudioMonitor,
+) -> u64 {
+    let vis_count = vis_ids.len().max(1);
+    let (vp_x, vp_y, vp_w, vp_h) = compute_oled_mosaic_viewport(
+        canvas_w,
+        canvas_h,
+        show_hud,
+        cfg.hud_style_enum(),
+        cfg.hide_camera_hole,
+    );
+
+    let (cols, rows): (u32, u32) = match vis_count {
+        0 | 1 => (1, 1),
+        2 => {
+            if vp_w >= vp_h {
+                (2, 1)
+            } else {
+                (1, 2)
+            }
+        }
+        3 | 4 => (2, 2),
+        5 | 6 => {
+            if vp_w >= vp_h {
+                (3, 2)
+            } else {
+                (2, 3)
+            }
+        }
+        _ => {
+            if vp_w >= vp_h {
+                (4, 2)
+            } else {
+                (2, 4)
+            }
+        }
+    };
+
+    let gap = 3u32;
+    let base_cell_w = (vp_w.saturating_sub(gap * cols.saturating_sub(1)) / cols).max(32);
+    let base_cell_h = (vp_h.saturating_sub(gap * rows.saturating_sub(1)) / rows).max(32);
+    let tile_fps = stream_fps.clamp(8, 15);
+
+    // Precompute exact cell rectangles `(cx, cy, cw, ch)` for each visible slot
+    let mut cell_rects: Vec<(u32, u32, u32, u32)> = Vec::with_capacity(vis_ids.len());
+    for idx in 0..vis_ids.len() {
+        let r = (idx as u32) / cols;
+        let c = (idx as u32) % cols;
+        let cx = vp_x + c * (base_cell_w + gap);
+        let cy = vp_y + r * (base_cell_h + gap);
+        let cw = if c + 1 == cols {
+            (vp_x + vp_w).saturating_sub(cx).max(32)
+        } else {
+            base_cell_w
+        };
+        let ch = if r + 1 == rows {
+            (vp_y + vp_h).saturating_sub(cy).max(32)
+        } else {
+            base_cell_h
+        };
+        cell_rects.push((cx, cy, cw, ch));
+    }
+
+    // Remove streams no longer in visible mosaic or whose tile geometry changed or stalled
+    let mut stale_ids = Vec::new();
+    for (cid, vs) in mosaic_pool.iter() {
+        let Some(pos) = vis_ids.iter().position(|x| x == cid) else {
+            stale_ids.push(cid.clone());
+            continue;
+        };
+        let (_, _, exp_w, exp_h) = cell_rects[pos];
+        let stalled = vs.is_stalled();
+        if vs.width != exp_w || vs.height != exp_h || vs.aspect_mode != aspect || stalled {
+            if stalled {
+                mosaic_retry_at.insert(cid.clone(), Instant::now() + Duration::from_millis(2800));
+            }
+            stale_ids.push(cid.clone());
+        }
+    }
+    for cid in stale_ids {
+        mosaic_pool.remove(&cid);
+    }
+
+    // Start missing mosaic tile streams (always lightweight Sub-Stream!)
+    for (idx, cid) in vis_ids.iter().enumerate() {
+        if mosaic_pool.contains_key(cid) {
+            continue;
+        }
+        if mosaic_retry_at
+            .get(cid)
+            .map_or(false, |&next_t| Instant::now() < next_t)
+        {
+            continue;
+        }
+        let (_, _, cw, ch) = cell_rects[idx];
+        if let Some((url, _sub, label)) =
+            resolve_camera_stream_spec(cid, cfg, smartpss_cams, p2p_tunnel, true)
+        {
+            mosaic_retry_at.insert(cid.clone(), Instant::now() + Duration::from_millis(2800));
+            if let Ok(vs) = VideoStream::start_with_options(
+                &url,
+                cw,
+                ch,
+                tile_fps,
+                false,
+                true,
+                aspect,
+            ) {
+                vs.set_audio_enabled(idx == 0 && cfg.camera_audio);
+                log_line(&format!(
+                    "Mosaico OLED x{} [Celda #{}] -> '{}' [{}]",
+                    cfg.camera_grid,
+                    idx + 1,
+                    label,
+                    cid.to_key()
+                ));
+                mosaic_pool.insert(cid.clone(), vs);
+            }
+        }
+    }
+
+    // Strictly enforce Hector's Audio Rule: in x2/x4/x6/x8 ONLY Camera #1 (index 0) plays audio!
+    for (idx, cid) in vis_ids.iter().enumerate() {
+        if let Some(vs) = mosaic_pool.get(cid) {
+            vs.set_audio_enabled(idx == 0 && cfg.camera_audio);
+        }
+    }
+    if cfg.camera_audio {
+        let first_rtsp_urls = vis_ids
+            .first()
+            .and_then(|c0| mosaic_pool.get(c0))
+            .and_then(|vs0| vs0.rtsp_audio_urls());
+        if let Some((pri, fb)) = first_rtsp_urls {
+            stop_all_dahua_audio();
+            rtsp_audio_mon.sync(Some(&pri), fb.as_deref());
+        } else {
+            rtsp_audio_mon.stop();
+        }
+    } else {
+        stop_all_dahua_audio();
+        rtsp_audio_mon.stop();
+    }
+
+    // Composite all visible tiles into a pure AMOLED #000000 canvas
+    let total_bytes = (canvas_w as usize) * (canvas_h as usize) * 4;
+    if mosaic_rgba.len() != total_bytes {
+        mosaic_rgba.resize(total_bytes, 0);
+    }
+    for px in mosaic_rgba.chunks_exact_mut(4) {
+        px[0] = 0;
+        px[1] = 0;
+        px[2] = 0;
+        px[3] = 255;
+    }
+
+    let resolved = cfg.resolve_cameras(smartpss_cams, true);
+    let mut combined_seq: u64 = 1;
+    let mut cell_overlays: Vec<(u32, u32, u32, u32, String, bool, bool)> =
+        Vec::with_capacity(vis_ids.len());
+
+    let stride_dst = (canvas_w as usize) * 4;
+    for (idx, cid) in vis_ids.iter().enumerate() {
+        let (cx, cy, cw, ch) = cell_rects[idx];
+        let title = resolved
+            .iter()
+            .find(|r| &r.id == cid)
+            .map(|r| r.name.to_uppercase())
+            .unwrap_or_else(|| cid.to_key().to_uppercase());
+
+        let mut has_frame = false;
+        if let Some(vs) = mosaic_pool.get_mut(cid) {
+            let vw = vs.width;
+            let vh = vs.height;
+            if let Some((tile_buf, t_seq)) = vs.poll_latest_frame() {
+                if vw == cw && vh == ch && tile_buf.len() == (cw as usize) * (ch as usize) * 4 {
+                    has_frame = true;
+                    combined_seq = combined_seq
+                        .wrapping_mul(1_099_511_628_211)
+                        .wrapping_add(t_seq.wrapping_add((idx as u64) + 1));
+                    let row_bytes = (cw as usize) * 4;
+                    for ry in 0..(ch as usize) {
+                        let dst_y = (cy as usize) + ry;
+                        if dst_y >= canvas_h as usize {
+                            break;
+                        }
+                        let dst_off = dst_y * stride_dst + (cx as usize) * 4;
+                        let src_off = ry * row_bytes;
+                        if dst_off + row_bytes <= mosaic_rgba.len() {
+                            mosaic_rgba[dst_off..dst_off + row_bytes]
+                                .copy_from_slice(&tile_buf[src_off..src_off + row_bytes]);
+                        }
+                    }
+                }
+            }
+        }
+        cell_overlays.push((
+            cx,
+            cy,
+            cw,
+            ch,
+            title,
+            has_frame,
+            idx == 0 && cfg.camera_audio,
+        ));
+    }
+
+    renderer.decorate_mosaic_rgba(mosaic_rgba, canvas_w, canvas_h, &cell_overlays);
+    combined_seq
 }
 
 fn resolve_camera_stream_spec(
@@ -1127,10 +1531,18 @@ fn sync_preload_pool(
     preload_pool: &mut HashMap<CameraId, VideoStream>,
     preload_retry_at: &mut HashMap<CameraId, Instant>,
 ) {
+    let is_p2p_bg = cfg.mode == "camera" || cfg.mode == "camera_hud";
+    let is_rtsp_bg = cfg.mode == "rtsp" || cfg.mode == "rtsp_hud";
     let resolved = cfg.resolve_cameras(smartpss_cams, false);
     let wanted: HashSet<CameraId> = resolved
         .into_iter()
-        .filter(|r| r.preloaded)
+        .filter(|r| {
+            r.preloaded
+                && match r.id {
+                    CameraId::P2pChannel(_) => is_p2p_bg,
+                    CameraId::CustomRtsp(_) => is_rtsp_bg,
+                }
+        })
         .map(|r| r.id)
         .collect();
 

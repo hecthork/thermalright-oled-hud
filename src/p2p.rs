@@ -12,8 +12,6 @@ pub const LOCAL_P2P_SDK_PORT: u16 = 18777;
 /// Puerto local para protocolo RTSP estándar de respaldo (redirigido a 554 remoto)
 pub const LOCAL_P2P_RTSP_PORT: u16 = 18554;
 
-static CLEANED_STALE_TUNNEL_ONCE: AtomicBool = AtomicBool::new(false);
-
 #[derive(Debug, Clone)]
 pub struct CameraChannel {
     /// 1-based Dahua RTSP channel number (1..=16)
@@ -37,17 +35,6 @@ impl DahuaP2pTunnel {
         }
 
         let exe = find_dh_fwd().ok_or_else(|| "No se encontró dh-fwd.exe junto a hwinfo-oled.exe".to_string())?;
-
-        // Clean up any orphaned dh-fwd.exe from a previous session once on startup
-        if !CLEANED_STALE_TUNNEL_ONCE.swap(true, Ordering::SeqCst) {
-            let _ = Command::new("taskkill")
-                .args(["/IM", "dh-fwd.exe", "/F"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .creation_flags(CREATE_NO_WINDOW)
-                .status();
-        }
 
         // Prevent dh-fwd.exe from continuously writing dh-fwd.log to SSD/HDD (0-byte read-only guard)
         silence_dh_fwd_disk_log(&exe);

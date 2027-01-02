@@ -36,6 +36,12 @@ const ID_CAROUSEL_60: usize = 93;
 const ID_CAM_PREV: usize = 94;
 const ID_CAM_NEXT: usize = 95;
 const ID_OPEN_CAM_MANAGER: usize = 96;
+const ID_TOGGLE_CAM_AUDIO: usize = 97;
+const ID_GRID_1: usize = 111;
+const ID_GRID_2: usize = 112;
+const ID_GRID_4: usize = 114;
+const ID_GRID_6: usize = 116;
+const ID_GRID_8: usize = 118;
 
 const ID_CAM_BASE: usize = 600; // 601..632 => SmartPSS channel 1..32
 const ID_RTSP_CAM_BASE: usize = 700; // 701..764 => Custom RTSP camera 1..64
@@ -162,9 +168,14 @@ impl SystemTray {
             // Register Windows Monitor Off / On power notification
             let power_notify = RegisterPowerSettingNotification(hwnd, &GUID_CONSOLE_DISPLAY_STATE, 0);
 
-            // Register Global Hotkeys: Ctrl + Alt + Left / Right Arrow to switch cameras anytime!
-            let _ = RegisterHotKey(hwnd, HOTKEY_ID_PREV_CAM, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_LEFT);
-            let _ = RegisterHotKey(hwnd, HOTKEY_ID_NEXT_CAM, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_RIGHT);
+            // Install non-exclusive Ctrl + Alt + Left / Right Arrow hook so BOTH OLED and Modo Smartphone
+            // receive Ctrl+Alt+Flecha simultaneously without Win32 RegisterHotKey exclusivity conflicts!
+            static HOOK_ONCE: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+            HOOK_ONCE.get_or_init(|| {
+                crate::pc_audio::spawn_ctrl_alt_arrow_hook(|step| {
+                    step_camera_from_global(step);
+                });
+            });
 
             Some(Self {
                 hwnd,
@@ -191,8 +202,6 @@ impl SystemTray {
 impl Drop for SystemTray {
     fn drop(&mut self) {
         unsafe {
-            let _ = UnregisterHotKey(self.hwnd, HOTKEY_ID_PREV_CAM);
-            let _ = UnregisterHotKey(self.hwnd, HOTKEY_ID_NEXT_CAM);
             if !self.power_notify.is_null() {
                 let _ = UnregisterPowerSettingNotification(self.power_notify);
             }
@@ -407,13 +416,39 @@ unsafe fn show_context_menu(hwnd: HWND) {
     let preload_count = st.config.preloaded_cameras.len();
     let mgr_root_lbl = if preload_count > 0 {
         to_wide(&format!(
-            "⚡ Configurar Orden y Precarga de Cámaras ({} en Sub-Stream RAM)...",
+            "⚡ Configurar Orden, Mosaico y Precarga ({} en Sub-Stream RAM)...",
             preload_count
         ))
     } else {
-        to_wide("⚡ Configurar Orden y Precarga de Cámaras (Ctrl+Alt+◄/►)...")
+        to_wide("⚡ Configurar Orden, Mosaico y Precarga (Ctrl+Alt+◄/►)...")
     };
     let _ = AppendMenuW(menu, MF_STRING, ID_OPEN_CAM_MANAGER, mgr_root_lbl.as_ptr());
+
+    // Submenu: Multi-Camera Mosaic on OLED (x1 / x2 / x4 / x6 / x8)
+    let grid_menu = CreatePopupMenu();
+    if !grid_menu.is_null() {
+        for (id, gn, lbl) in [
+            (ID_GRID_1, 1u32, "▣ x1 — 1 Cámara (Pantalla Completa)"),
+            (ID_GRID_2, 2, "⊞ x2 — 2 Cámaras en Pantalla (2×1)"),
+            (ID_GRID_4, 4, "⊞ x4 — 4 Cámaras en Pantalla (2×2)"),
+            (ID_GRID_6, 6, "⊞ x6 — 6 Cámaras en Pantalla (3×2)"),
+            (ID_GRID_8, 8, "⊞ x8 — 8 Cámaras en Pantalla (4×2)"),
+        ] {
+            let fl = MF_STRING | if st.config.camera_grid == gn { MF_CHECKED } else { 0 };
+            let w = to_wide(lbl);
+            let _ = AppendMenuW(grid_menu, fl, id, w.as_ptr());
+        }
+        let w_grid_root = to_wide(&format!(
+            "⊞ Cámaras Simultáneas en Pantalla (Actual: x{})",
+            st.config.camera_grid
+        ));
+        let _ = AppendMenuW(menu, MF_POPUP, grid_menu as usize, w_grid_root.as_ptr());
+    }
+
+    // Toggle: Camera Audio through PC Speakers (plays ONLY Camera #1 in x2/x4/x6/x8!)
+    let aud_flags = MF_STRING | if st.config.camera_audio { MF_CHECKED } else { 0 };
+    let w_aud = to_wide("🔊 Reproducir Audio de Cámara (#1) en Parlantes de PC");
+    let _ = AppendMenuW(menu, aud_flags, ID_TOGGLE_CAM_AUDIO, w_aud.as_ptr());
 
     // Submenu 2b: Camera Switching Hotkeys (Ctrl+Alt+Arrows), Custom Order List & Optional Carousel
     let car_menu = CreatePopupMenu();
@@ -716,6 +751,26 @@ unsafe fn handle_menu_command(hwnd: HWND, cmd: usize) {
             }
         }
         ID_TOGGLE_HOLE_MASK => st.config.hide_camera_hole = !st.config.hide_camera_hole,
+        ID_TOGGLE_CAM_AUDIO => st.config.camera_audio = !st.config.camera_audio,
+        ID_GRID_1 | ID_GRID_2 | ID_GRID_4 | ID_GRID_6 | ID_GRID_8 => {
+            st.config.camera_grid = match cmd {
+                ID_GRID_2 => 2,
+                ID_GRID_4 => 4,
+                ID_GRID_6 => 6,
+                ID_GRID_8 => 8,
+                _ => 1,
+            };
+            if !st.config.is_camera_mode() {
+                let resolved = st.config.resolve_cameras(&st.cameras, false);
+                if let Some(first) = resolved.iter().find(|r| r.in_cycle).or_else(|| resolved.first()) {
+                    activate_camera_id(&mut st.config, &first.id, true);
+                } else if st.config.has_p2p_credentials() {
+                    st.config.mode = "camera_hud".to_string();
+                } else if !st.config.rtsp_cameras.is_empty() {
+                    st.config.mode = "rtsp_hud".to_string();
+                }
+            }
+        }
         ID_CAROUSEL_OFF => st.config.camera_carousel_sec = 0,
         ID_CAROUSEL_15 => st.config.camera_carousel_sec = 15,
         ID_CAROUSEL_30 => st.config.camera_carousel_sec = 30,
@@ -942,6 +997,13 @@ unsafe fn step_camera_from_global(step: i32) {
         return;
     };
     if let Ok(mut st) = state_arc.lock() {
+        // If OLED is currently in Dashboard (HUD Only) or Local Video AND Modo Smartphone is open,
+        // let Ctrl+Alt+Flecha control Modo Smartphone without pulling OLED back into Dahua P2P!
+        if !st.config.is_camera_mode()
+            && crate::pc_audio::is_named_mutex_present("Global\\ModoSmartphoneHud_PC_Controller")
+        {
+            return;
+        }
         let cams = st.cameras.clone();
         if cycle_camera_step(&mut st.config, &cams, step) {
             st.config.save();

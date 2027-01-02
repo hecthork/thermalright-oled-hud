@@ -332,6 +332,8 @@ pub struct VideoStream {
     stop: Arc<AtomicBool>,
     alive: Arc<AtomicBool>,
     standby: Arc<AtomicBool>,
+    want_audio: Arc<AtomicBool>,
+    rtsp_audio_urls: Arc<Mutex<Option<(String, Option<String>)>>>,
     wake_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>>,
     child_pid: Arc<Mutex<Option<u32>>>,
     last_error: Arc<Mutex<Option<String>>>,
@@ -433,6 +435,8 @@ impl VideoStream {
         let stop = Arc::new(AtomicBool::new(false));
         let alive = Arc::new(AtomicBool::new(true));
         let standby = Arc::new(AtomicBool::new(initial_standby));
+        let want_audio = Arc::new(AtomicBool::new(false));
+        let rtsp_audio_urls: Arc<Mutex<Option<(String, Option<String>)>>> = Arc::new(Mutex::new(None));
         let wake_hook: Arc<Mutex<Option<Arc<dyn Fn() + Send + Sync>>>> = Arc::new(Mutex::new(None));
         let child_pid = Arc::new(Mutex::new(None));
         let last_error = Arc::new(Mutex::new(None));
@@ -441,6 +445,8 @@ impl VideoStream {
         let stop_bg = Arc::clone(&stop);
         let alive_bg = Arc::clone(&alive);
         let standby_bg = Arc::clone(&standby);
+        let audio_bg = Arc::clone(&want_audio);
+        let rtsp_audio_bg = Arc::clone(&rtsp_audio_urls);
         let wake_bg = Arc::clone(&wake_hook);
         let pid_bg = Arc::clone(&child_pid);
         let err_bg = Arc::clone(&last_error);
@@ -480,6 +486,7 @@ impl VideoStream {
                             substream_pref,
                             aspect_mode,
                             Arc::clone(&standby_bg),
+                            &audio_bg,
                             &wake_bg,
                             &slot_bg,
                             &stop_bg,
@@ -509,6 +516,7 @@ impl VideoStream {
                                 fps,
                                 hide_left_hole,
                                 aspect_mode,
+                                &rtsp_audio_bg,
                                 &slot_bg,
                                 &stop_bg,
                                 &pid_bg,
@@ -537,6 +545,7 @@ impl VideoStream {
                             fps,
                             hide_left_hole,
                             aspect_mode,
+                            &rtsp_audio_bg,
                             &slot_bg,
                             &stop_bg,
                             &pid_bg,
@@ -564,6 +573,7 @@ impl VideoStream {
                     fps,
                     hide_left_hole,
                     aspect_mode,
+                    &rtsp_audio_bg,
                     &slot_bg,
                     &stop_bg,
                     &pid_bg,
@@ -579,6 +589,8 @@ impl VideoStream {
             stop,
             alive,
             standby,
+            want_audio,
+            rtsp_audio_urls,
             wake_hook,
             child_pid,
             last_error,
@@ -598,6 +610,9 @@ impl VideoStream {
 
     /// Switches between standby preload mode (~0.1% CPU) and active full-FPS display mode (< 1 ms wake!).
     pub fn set_standby(&mut self, is_standby: bool) {
+        if is_standby {
+            self.want_audio.store(false, Ordering::SeqCst);
+        }
         let was_standby = self.standby.swap(is_standby, Ordering::SeqCst);
         if was_standby && !is_standby {
             let wake_opt = self.wake_hook.lock().ok().and_then(|g| g.clone());
@@ -605,6 +620,14 @@ impl VideoStream {
                 wake();
             }
         }
+    }
+
+    pub fn set_audio_enabled(&self, enabled: bool) {
+        self.want_audio.store(enabled, Ordering::SeqCst);
+    }
+
+    pub fn rtsp_audio_urls(&self) -> Option<(String, Option<String>)> {
+        self.rtsp_audio_urls.lock().ok().and_then(|g| g.clone())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -684,6 +707,7 @@ impl VideoStream {
 
     /// Asynchronous teardown (< 0.05 ms on the main/UI thread; never blocks camera zapping!).
     pub fn stop_async(&mut self) {
+        self.want_audio.store(false, Ordering::SeqCst);
         self.stop.store(true, Ordering::SeqCst);
         let pid_opt = self.child_pid.lock().ok().and_then(|mut g| g.take());
         let worker_opt = self.worker.take();
@@ -716,6 +740,7 @@ fn run_dahua_worker(
     substream_pref: bool,
     aspect_mode: AspectMode,
     standby: Arc<AtomicBool>,
+    want_audio: &AtomicBool,
     wake_hook: &Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     slot: &SharedFrameSlot,
     stop_bg: &AtomicBool,
@@ -740,13 +765,16 @@ fn run_dahua_worker(
         hide_left_hole,
         aspect_mode,
         standby,
+        stop_bg,
+        want_audio.load(Ordering::Relaxed),
         sink,
     ) {
-        Ok((_session, wake_fn)) => {
+        Ok((session, wake_fn)) => {
             if let Ok(mut wh) = wake_hook.lock() {
                 *wh = Some(wake_fn);
             }
             while !stop_bg.load(Ordering::Relaxed) {
+                session.sync_audio(want_audio.load(Ordering::Relaxed));
                 thread::sleep(Duration::from_millis(120));
                 let stalled = slot
                     .0
@@ -787,11 +815,17 @@ fn run_ffmpeg_worker(
     fps: u32,
     hide_left_hole: bool,
     aspect_mode: AspectMode,
+    rtsp_audio_slot: &Mutex<Option<(String, Option<String>)>>,
     slot: &SharedFrameSlot,
     stop_bg: &AtomicBool,
     pid_bg: &Mutex<Option<u32>>,
     err_bg: &Mutex<Option<String>>,
 ) {
+    if is_network {
+        if let Ok(mut g) = rtsp_audio_slot.lock() {
+            *g = Some((primary_input.to_string(), fallback_input.clone()));
+        }
+    }
     let Some(ffmpeg) = find_ffmpeg() else {
         if let Ok(mut g) = err_bg.lock() {
             *g = Some("No se encontró ffmpeg.exe".to_string());

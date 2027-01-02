@@ -29,6 +29,12 @@ nvr_password = ""
 camera_channel = 1
 camera_substream = true
 
+# --- MULTI-CAMERA MOSAIC & PC SPEAKER AUDIO (v1.2.0) ---
+# Simultaneous cameras on screen: 1 (fullscreen), 2 (2x1), 4 (2x2), 6 (3x2), or 8 (4x2)
+camera_grid = 1
+# Play live camera audio track through PC speakers (in x2/x4/x6/x8 mosaics, ONLY Camera #1 plays audio!)
+camera_audio = false
+
 # --- VIDEO & OLED DISPLAY SETTINGS ---
 video_aspect = "fit"
 hide_camera_hole = false

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::ffi::{c_void, CString};
 use std::path::Path;
 use std::ptr::null_mut;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -87,6 +87,9 @@ struct DahuaFns {
     play_set_dec_cb_ex: unsafe extern "system" fn(i32, Option<DecCb>, usize) -> BOOL,
     play_play: unsafe extern "system" fn(i32, HWND) -> BOOL,
     play_input_data: unsafe extern "system" fn(i32, *const u8, u32) -> BOOL,
+    play_play_sound: Option<unsafe extern "system" fn(i32) -> BOOL>,
+    play_stop_sound: Option<unsafe extern "system" fn() -> BOOL>,
+    play_set_volume: Option<unsafe extern "system" fn(i32, u32) -> BOOL>,
     play_stop: unsafe extern "system" fn(i32) -> BOOL,
     play_close_stream: unsafe extern "system" fn(i32) -> BOOL,
 }
@@ -154,6 +157,9 @@ fn dahua_fns() -> Result<&'static DahuaFns, String> {
             play_set_dec_cb_ex: sym!(h_play, "PLAY_SetDecCallBackEx"),
             play_play: sym!(h_play, "PLAY_Play"),
             play_input_data: sym!(h_play, "PLAY_InputData"),
+            play_play_sound: opt_sym!(h_play, "PLAY_PlaySound"),
+            play_stop_sound: opt_sym!(h_play, "PLAY_StopSound"),
+            play_set_volume: opt_sym!(h_play, "PLAY_SetVolume"),
             play_stop: sym!(h_play, "PLAY_Stop"),
             play_close_stream: sym!(h_play, "PLAY_CloseStream"),
         };
@@ -376,7 +382,60 @@ pub struct DahuaSdkSession {
 
 unsafe impl Send for DahuaSdkSession {}
 
+static ACTIVE_REAL_STREAMS: AtomicU32 = AtomicU32::new(0);
+static ACTIVE_AUDIO_PLAY_PORT: AtomicI32 = AtomicI32::new(-1);
+
+fn realplay_open_lock() -> &'static Mutex<()> {
+    static LK: OnceLock<Mutex<()>> = OnceLock::new();
+    LK.get_or_init(|| Mutex::new(()))
+}
+
+/// Immediately stops any Dahua SDK PC speaker audio playback.
+pub fn stop_all_dahua_audio() {
+    let prev = ACTIVE_AUDIO_PLAY_PORT.swap(-1, Ordering::SeqCst);
+    if prev >= 0 {
+        if let Ok(fns) = dahua_fns() {
+            if let Some(stop_snd) = fns.play_stop_sound {
+                unsafe {
+                    let _ = stop_snd();
+                }
+            }
+        }
+    }
+}
+
 impl DahuaSdkSession {
+    /// Enables or mutes PC speaker audio for this specific Dahua channel.
+    /// `PLAY_PlaySound` is exclusive in `dhplay.dll`, guaranteeing only Camera #1 is ever heard!
+    pub fn sync_audio(&self, enable: bool) {
+        if self.play_port < 0 {
+            return;
+        }
+        if enable {
+            if ACTIVE_AUDIO_PLAY_PORT.load(Ordering::Relaxed) != self.play_port {
+                if let Some(play_snd) = self.fns.play_play_sound {
+                    unsafe {
+                        if play_snd(self.play_port) != 0 {
+                            if let Some(set_vol) = self.fns.play_set_volume {
+                                let _ = set_vol(self.play_port, 0xFFFF);
+                            }
+                            ACTIVE_AUDIO_PLAY_PORT.store(self.play_port, Ordering::SeqCst);
+                        }
+                    }
+                }
+            }
+        } else if ACTIVE_AUDIO_PLAY_PORT
+            .compare_exchange(self.play_port, -1, Ordering::SeqCst, Ordering::Relaxed)
+            .is_ok()
+        {
+            if let Some(stop_snd) = self.fns.play_stop_sound {
+                unsafe {
+                    let _ = stop_snd();
+                }
+            }
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn connect(
         host: &str,
@@ -391,8 +450,14 @@ impl DahuaSdkSession {
         hide_left_hole: bool,
         aspect_mode: AspectMode,
         standby: Arc<AtomicBool>,
+        abort_flag: &AtomicBool,
+        want_audio_now: bool,
         sink: FrameSink,
     ) -> Result<(Self, Arc<dyn Fn() + Send + Sync>), String> {
+        let _open_guard = realplay_open_lock().lock().map_err(|_| "Lock open Dahua")?;
+        if abort_flag.load(Ordering::Relaxed) {
+            return Err("Apertura Dahua cancelada".to_string());
+        }
         let fns = dahua_fns()?;
 
         let (mut login_id, login_slot) = acquire_pooled_login(fns, host, port, user, password)?;
@@ -458,7 +523,7 @@ impl DahuaSdkSession {
             unsafe { (fns.client_realplay_ex)(login_id, ch_zero, null_mut(), preferred_rtype) };
 
         // If pooled login session became stale (e.g. NVR rebooted or tunnel reconnected), refresh login ONCE automatically!
-        if real_handle == 0 {
+        if real_handle == 0 && ACTIVE_REAL_STREAMS.load(Ordering::Relaxed) == 0 {
             if let Ok(mut g) = login_slot.lock() {
                 if *g == Some(login_id) {
                     unsafe {
@@ -498,6 +563,19 @@ impl DahuaSdkSession {
         }
         if host.trim() == "127.0.0.1" && port == LOCAL_P2P_SDK_PORT {
             P2P_CONSECUTIVE_TIMEOUTS.store(0, Ordering::SeqCst);
+        }
+        ACTIVE_REAL_STREAMS.fetch_add(1, Ordering::SeqCst);
+        if want_audio_now {
+            if let Some(play_snd) = fns.play_play_sound {
+                unsafe {
+                    if play_snd(play_port) != 0 {
+                        if let Some(set_vol) = fns.play_set_volume {
+                            let _ = set_vol(play_port, 0xFFFF);
+                        }
+                        ACTIVE_AUDIO_PLAY_PORT.store(play_port, Ordering::SeqCst);
+                    }
+                }
+            }
         }
 
         unsafe {
@@ -578,11 +656,24 @@ impl DahuaSdkSession {
 impl Drop for DahuaSdkSession {
     fn drop(&mut self) {
         self.ctx.stopped.store(true, Ordering::SeqCst);
+        self.sync_audio(false);
         unsafe {
             if self.real_handle != 0 {
                 let _ = (self.fns.client_set_realdata_cb_ex2)(self.real_handle, None, 0, 0);
                 let _ = (self.fns.client_stop_realplay_ex)(self.real_handle);
                 self.real_handle = 0;
+                let mut cur = ACTIVE_REAL_STREAMS.load(Ordering::Relaxed);
+                while cur > 0 {
+                    match ACTIVE_REAL_STREAMS.compare_exchange_weak(
+                        cur,
+                        cur - 1,
+                        Ordering::SeqCst,
+                        Ordering::Relaxed,
+                    ) {
+                        Ok(_) => break,
+                        Err(actual) => cur = actual,
+                    }
+                }
             }
             if self.play_port >= 0 {
                 let _ = (self.fns.play_set_dec_cb_ex)(self.play_port, None, 0);
